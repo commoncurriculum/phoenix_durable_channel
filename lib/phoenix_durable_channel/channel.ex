@@ -46,9 +46,9 @@ defmodule PhoenixDurableChannel.Channel do
         else: quote(do: &PhoenixDurableChannel.Channel.unexpected_message/2)
 
     overridable =
-      [join: 3] ++
-        if(defines_handle_in, do: [handle_in: 3], else: []) ++
-        if(defines_handle_info, do: [handle_info: 2], else: [])
+      for callback <- [join: 3, handle_in: 3, handle_info: 2],
+          Module.defines?(env.module, callback),
+          do: callback
 
     quote do
       defoverridable unquote(overridable)
@@ -82,27 +82,24 @@ defmodule PhoenixDurableChannel.Channel do
     do: raise(UndefinedFunctionError, module: channel, function: :handle_in, arity: 3)
 
   def handle_in(channel, event, payload, %{assigns: %{phx_durable: true}} = socket, app),
-    do: durable_in(channel, event, payload, socket, app)
+    do: durable_in(channel.durable_stream(socket), event, payload, socket, app)
 
   def handle_in(_channel, event, payload, socket, app), do: plain_in(event, payload, socket, app)
 
-  defp durable_in(channel, "phx_sync", _payload, socket, _app),
-    do: sync(channel.durable_stream(socket), socket)
+  defp durable_in(stream, "phx_sync", _payload, socket, _app), do: sync(stream, socket)
 
-  defp durable_in(channel, "phx_read", %{"after" => last}, socket, _app)
+  defp durable_in(stream, "phx_read", %{"after" => last}, socket, _app)
        when is_integer(last) and last >= 0,
-       do: read(channel.durable_stream(socket), last, socket)
+       do: read(stream, last, socket)
 
-  defp durable_in(channel, "phx_reader", _payload, socket, _app),
-    do: {:reply, {:ok, channel.durable_stream(socket).reader(socket)}, socket}
+  defp durable_in(stream, "phx_reader", _payload, socket, _app),
+    do: {:reply, {:ok, stream.reader(socket)}, socket}
 
-  defp durable_in(channel, event, {:durable, number, payload}, socket, app)
+  defp durable_in(stream, event, {:durable, number, payload}, socket, app)
        when is_integer(number) and number > 0,
-       do:
-         handle_durable(channel.durable_stream(socket), number, socket, &app.(event, payload, &1))
+       do: handle_durable(stream, number, socket, &app.(event, payload, &1))
 
-  defp durable_in(_channel, event, payload, socket, app),
-    do: plain_in(event, payload, socket, app)
+  defp durable_in(_stream, event, payload, socket, app), do: plain_in(event, payload, socket, app)
 
   defp plain_in(event, _payload, socket, _app) when event in @protocol,
     do: {:reply, @invalid, socket}
