@@ -26,7 +26,7 @@ export interface TracingOptions {
   carrier: string
   shouldTraceMessage?: (message: TracedMessage) => boolean
   topicPattern?: (topic: string) => string
-  untracedContext?: (message: UntracedMessage) => Context
+  context?: (message: UntracedMessage) => Context
 }
 
 export interface Tracing {
@@ -56,7 +56,7 @@ export function createTracing(options: TracingOptions | undefined): Tracing {
     carrier,
     shouldTraceMessage = everyMessage,
     topicPattern = wildcardTopicPattern,
-    untracedContext = activeContext,
+    context: messageContext = activeContext,
   } = options
   const tracer = trace.getTracer("phoenix_durable_channel")
   return {
@@ -72,7 +72,7 @@ export function createTracing(options: TracingOptions | undefined): Tracing {
       const parent = propagation.extract(ROOT_CONTEXT, carried)
       const pattern = topicPattern(topic)
       if (!shouldTraceMessage({ topic, event, payload, parent: trace.getSpanContext(parent) })) {
-        context.with(untracedContext({ topic, pattern, event, payload }), handle)
+        context.with(messageContext({ topic, pattern, event, payload }), handle)
         return
       }
       tracer.startActiveSpan(

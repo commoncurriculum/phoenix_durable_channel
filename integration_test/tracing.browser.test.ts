@@ -160,13 +160,13 @@ test("shouldTraceMessage sees each incoming message and decides whether its hand
   expect(asked.map(({ parent }) => parent?.traceId)).toEqual([undefined, actionTraceId])
 })
 
-test("the handlers of a message shouldTraceMessage leaves out run in the context untracedContext returns, which sees its pattern", async () => {
+test("the handlers of a message shouldTraceMessage leaves out run in the context its context option returns, which sees its pattern", async () => {
   const asked: Array<UntracedMessage> = []
   const outer = trace.getTracer("test").startSpan("interaction")
   const channel = await joined(
     traced({
       shouldTraceMessage: ({ parent }) => parent !== undefined,
-      untracedContext: (message) => {
+      context: (message) => {
         asked.push(message)
         return trace.setSpan(context.active(), outer)
       },
