@@ -16,6 +16,7 @@ defmodule PhoenixDurableChannel.MixProject do
       {:telemetry, "~> 1.0"},
       {:req, "~> 0.5", optional: true},
       {:mongodb_driver, "~> 1.5", optional: true},
+      {:ecto, "~> 3.10", optional: true},
       {:s2_client,
        git: "https://github.com/commoncurriculum/s2-elixir-client.git",
        ref: "c3d82cc75391e10845acae72c0da2842d6e6263e",

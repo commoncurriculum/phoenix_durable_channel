@@ -84,7 +84,7 @@ The store keeps one list per topic, the **stream**: the server's durable message
 
 | Store                                         | Add to `deps`                                                                               | Start in your supervision tree                 | The client reads the server's messages              |
 | --------------------------------------------- | ------------------------------------------------------------------------------------------- | ---------------------------------------------- | --------------------------------------------------- |
-| `PhoenixDurableChannel.Stream.Mongo`          | `mongodb_driver`                                                                            | your `Mongo` topology, then `create_indexes/0` | through the channel                                 |
+| `PhoenixDurableChannel.Stream.Mongo`          | `mongodb_driver`                                                                            | your `Mongo` topology or Ecto repo, then `create_indexes/0` | through the channel                                 |
 | `PhoenixDurableChannel.Stream.S2`             | `s2_client`                                                                                 | an `S2` client for your basin                  | straight from S2; Phoenix never carries them        |
 | `PhoenixDurableChannel.Stream.DurableStreams` | `req`, and a Durable Streams server such as `durable-streams-cloudflare` on Durable Objects | `PhoenixDurableChannel.Stream.DurableStreams`  | straight from the Durable Streams server            |
 | `PhoenixDurableChannel.Stream.Memory`         | nothing                                                                                     | `PhoenixDurableChannel.Stream.Memory`          | through the channel; one node only, lost on restart |
@@ -102,6 +102,20 @@ and in `lib/my_app/application.ex`:
 ```elixir
 children = [
   {Mongo, name: MyApp.Mongo, url: System.fetch_env!("MONGO_URL")},
+  {Task, &PhoenixDurableChannel.Stream.Mongo.create_indexes/0},
+  MyAppWeb.Endpoint
+]
+```
+
+If your app already reaches MongoDB through an Ecto repo on `Mongo.Ecto` (`mongodb_ecto`), give the repo in place of `name` and start no `Mongo` of your own. The store then uses the repo's MongoDB connection pool, though not the repo's default options or its Ecto telemetry:
+
+```elixir
+config :phoenix_durable_channel, PhoenixDurableChannel.Stream.Mongo,
+  repo: MyApp.Repo,
+  messages: "durable_messages"
+
+children = [
+  MyApp.Repo,
   {Task, &PhoenixDurableChannel.Stream.Mongo.create_indexes/0},
   MyAppWeb.Endpoint
 ]

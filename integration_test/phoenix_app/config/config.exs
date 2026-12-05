@@ -18,8 +18,12 @@ config :phoenix_durable_channel, PhoenixDurableChannel.Stream.S2,
   token: nil
 
 config :phoenix_durable_channel, PhoenixDurableChannel.Stream.Mongo,
-  name: TestServer.Mongo,
+  repo: TestServer.Repo,
   messages: "messages"
+
+config :test_server, ecto_repos: [TestServer.Repo]
+
+config :test_server, TestServer.Repo, url: "mongodb://127.0.0.1:4403/phoenix_durable_channel_test"
 
 config :phoenix_durable_channel, PhoenixDurableChannel.Stream.DurableStreams,
   url: "http://127.0.0.1:#{System.get_env("PORT", "4400")}/durable-streams",

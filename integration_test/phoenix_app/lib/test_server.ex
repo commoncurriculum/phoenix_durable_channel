@@ -12,8 +12,7 @@ defmodule TestServer.Application do
        name: TestServer.S2,
        basin: "phoenix-durable-channel",
        basin_endpoint: "http://127.0.0.1:4401"},
-      {Mongo,
-       name: TestServer.Mongo, url: "mongodb://127.0.0.1:4403/phoenix_durable_channel_test"},
+      TestServer.Repo,
       {Task, &PhoenixDurableChannel.Stream.Mongo.create_indexes/0},
       TestServer.Presence,
       TestServer.Endpoint
@@ -21,6 +20,10 @@ defmodule TestServer.Application do
 
     Supervisor.start_link(children, strategy: :one_for_one, name: TestServer.Supervisor)
   end
+end
+
+defmodule TestServer.Repo do
+  use Ecto.Repo, otp_app: :test_server, adapter: Mongo.Ecto
 end
 
 defmodule TestServer.Joins do
