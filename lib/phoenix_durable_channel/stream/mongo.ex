@@ -7,7 +7,7 @@ defmodule PhoenixDurableChannel.Stream.Mongo do
   def create_indexes,
     do:
       :ok =
-        Mongo.create_indexes(config()[:name], config()[:messages], [
+        Mongo.create_indexes(topology(), messages(), [
           [key: [topic: 1, number: 1], name: "topic_number", unique: true],
           [
             key: [topic: 1, number: 1],
@@ -49,7 +49,7 @@ defmodule PhoenixDurableChannel.Stream.Mongo do
   defp insert(topic, number, event, payload, received) do
     document = %{topic: topic, number: number, event: event, payload: payload, received: received}
 
-    case Mongo.insert_one(config()[:name], config()[:messages], document) do
+    case Mongo.insert_one(topology(), messages(), document) do
       {:ok, _result} -> :ok
       {:error, %Mongo.WriteError{write_errors: [%{"code" => 11_000}]}} -> :taken
       {:error, %Mongo.Error{code: 11_000}} -> :taken
@@ -63,9 +63,9 @@ defmodule PhoenixDurableChannel.Stream.Mongo do
     sent = min(latest, number + limit)
 
     messages =
-      config()[:name]
+      topology()
       |> Mongo.find(
-        config()[:messages],
+        messages(),
         %{topic: socket.topic, number: %{"$gt" => number, "$lte" => sent}},
         sort: [number: 1]
       )
@@ -100,10 +100,19 @@ defmodule PhoenixDurableChannel.Stream.Mongo do
 
   defp newest(filter, projection),
     do:
-      Mongo.find_one(config()[:name], config()[:messages], filter,
+      Mongo.find_one(topology(), messages(), filter,
         sort: [number: -1],
         projection: projection
       )
+
+  defp topology do
+    case config()[:topology] do
+      {module, function, arguments} -> apply(module, function, arguments)
+      topology -> topology
+    end
+  end
+
+  defp messages, do: config()[:messages]
 
   defp config, do: Application.fetch_env!(:phoenix_durable_channel, __MODULE__)
 end

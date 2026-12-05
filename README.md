@@ -93,9 +93,11 @@ With MongoDB, in `config/runtime.exs`:
 
 ```elixir
 config :phoenix_durable_channel, PhoenixDurableChannel.Stream.Mongo,
-  name: MyApp.Mongo,
+  topology: MyApp.Mongo,
   messages: "durable_messages"
 ```
+
+`topology` is the name or pid of a running `Mongo` topology, or a `{module, function, arguments}` that returns one, called on every read and write. Use the function form to share a topology your app already runs under no name, such as one an Ecto adapter started, so the store opens no connections of its own: `topology: {MyApp.Repo, :topology, []}`, where `MyApp.Repo.topology/0` looks up its pid.
 
 and in `lib/my_app/application.ex`:
 
