@@ -19,7 +19,9 @@ defmodule TestServer.MixProject do
       {:jason, "~> 1.4"},
       {:phoenix_durable_channel, path: "../.."},
       {:req, "~> 0.5"},
-      {:mongodb_driver, "~> 1.5"},
+      {:mongodb_driver, "~> 1.5", override: true},
+      {:mongodb_ecto,
+       github: "elixir-mongo/mongodb_ecto", ref: "a702669f0d154f4cf996f0d2d9403aecac2c6b55"},
       {:s2_client,
        git: "https://github.com/commoncurriculum/s2-elixir-client.git",
        ref: "c3d82cc75391e10845acae72c0da2842d6e6263e"}
