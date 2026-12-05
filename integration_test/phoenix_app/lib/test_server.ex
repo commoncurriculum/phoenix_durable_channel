@@ -22,10 +22,9 @@ defmodule TestServer.Application do
   end
 
   def mongo do
-    {Mongo, pid, _type, _modules} =
-      List.keyfind(Supervisor.which_children(TestServer.Supervisor), Mongo, 0)
-
-    pid
+    case List.keyfind(Supervisor.which_children(TestServer.Supervisor), Mongo, 0) do
+      {Mongo, pid, _type, _modules} when is_pid(pid) -> pid
+    end
   end
 end
 
