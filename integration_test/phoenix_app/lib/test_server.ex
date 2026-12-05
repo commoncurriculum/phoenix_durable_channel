@@ -12,14 +12,20 @@ defmodule TestServer.Application do
        name: TestServer.S2,
        basin: "phoenix-durable-channel",
        basin_endpoint: "http://127.0.0.1:4401"},
-      {Mongo,
-       name: TestServer.Mongo, url: "mongodb://127.0.0.1:4403/phoenix_durable_channel_test"},
+      {Mongo, url: "mongodb://127.0.0.1:4403/phoenix_durable_channel_test"},
       {Task, &PhoenixDurableChannel.Stream.Mongo.create_indexes/0},
       TestServer.Presence,
       TestServer.Endpoint
     ]
 
     Supervisor.start_link(children, strategy: :one_for_one, name: TestServer.Supervisor)
+  end
+
+  def mongo do
+    {Mongo, pid, _type, _modules} =
+      List.keyfind(Supervisor.which_children(TestServer.Supervisor), Mongo, 0)
+
+    pid
   end
 end
 

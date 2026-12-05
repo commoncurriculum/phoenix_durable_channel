@@ -18,7 +18,7 @@ config :phoenix_durable_channel, PhoenixDurableChannel.Stream.S2,
   token: nil
 
 config :phoenix_durable_channel, PhoenixDurableChannel.Stream.Mongo,
-  name: {Process, :whereis, [TestServer.Mongo]},
+  name: {TestServer.Application, :mongo, []},
   messages: "messages"
 
 config :phoenix_durable_channel, PhoenixDurableChannel.Stream.DurableStreams,

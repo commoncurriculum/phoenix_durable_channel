@@ -108,7 +108,7 @@ defmodule PhoenixDurableChannel.Stream.Mongo do
   defp topology do
     case config()[:name] do
       {module, function, arguments}
-      when is_atom(module) and is_atom(function) and is_list(arguments) ->
+      when module != :via and is_atom(module) and is_atom(function) and is_list(arguments) ->
         apply(module, function, arguments)
 
       name ->

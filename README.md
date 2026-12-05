@@ -97,7 +97,7 @@ config :phoenix_durable_channel, PhoenixDurableChannel.Stream.Mongo,
   messages: "durable_messages"
 ```
 
-`name` is your `Mongo` topology. To share one your app runs under no name, such as one an Ecto adapter started, give a `{module, function, arguments}` that returns its pid instead, called on every read and write: `name: {MyApp.Repo, :topology, []}`.
+`name` is your `Mongo` topology. To share one your app runs under no name, such as one an Ecto adapter started, give a `{module, function, arguments}` of yours that returns its pid instead, called for each Mongo call: `name: {MyApp, :mongo_topology, []}`.
 
 and in `lib/my_app/application.ex`:
 
