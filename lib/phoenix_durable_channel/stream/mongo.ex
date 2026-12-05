@@ -108,7 +108,7 @@ defmodule PhoenixDurableChannel.Stream.Mongo do
   defp topology do
     case config()[:repo] do
       nil -> config()[:name]
-      repo -> Ecto.Adapter.lookup_meta(repo).pid
+      repo -> Ecto.Adapter.lookup_meta(repo.get_dynamic_repo()).pid
     end
   end
 
