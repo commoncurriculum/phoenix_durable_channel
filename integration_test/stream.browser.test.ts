@@ -296,7 +296,7 @@ test("a rejoin keeps the read token the channel holds: the server mints none, an
   const published: Array<unknown> = []
   socket.onMessage((message) => {
     if (message.topic === topic && message.event === "phx_reader")
-      published.push((message.payload as PublishedReader)["token"])
+      published.push(Object.hasOwn(message.payload as PublishedReader, "token"))
   })
   const tokens: Array<unknown> = []
   const failures: Array<() => void> = []
@@ -334,8 +334,9 @@ test("a rejoin keeps the read token the channel holds: the server mints none, an
   await waitFor(() => seen.length === 2)
 
   expect(seen).toEqual(["one", "two"])
-  expect(published).toEqual([expect.any(String), null])
-  expect(tokens).toEqual([published[0], published[0]])
+  expect(published).toEqual([true, false])
+  expect(tokens[0]).toEqual(expect.any(String))
+  expect(tokens).toEqual([tokens[0], tokens[0]])
 })
 
 function collect(stream: DurableStream, after: number, resume: Resume | null = null) {

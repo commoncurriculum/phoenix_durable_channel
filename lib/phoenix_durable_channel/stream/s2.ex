@@ -57,7 +57,6 @@ if Code.ensure_loaded?(S2) do
         endpoint: config()[:basin_endpoint],
         basin: config()[:basin],
         stream: socket.topic,
-        token: nil,
         last: last(socket.topic)
       }
     end

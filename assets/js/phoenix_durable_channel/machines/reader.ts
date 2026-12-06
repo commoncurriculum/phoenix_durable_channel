@@ -78,9 +78,7 @@ const reader = setup({
 })
 
 const keepToken = (held: PublishedReader, published: PublishedReader): PublishedReader =>
-  published.token == null && held.token != null && held.type === published.type
-    ? { ...published, token: held.token }
-    : published
+  "token" in published ? published : { ...published, token: held.token ?? null }
 
 const takeRead = reader.enqueueActions(({ context, event, enqueue }) => {
   assertEvent(event, "READ_REPLY")

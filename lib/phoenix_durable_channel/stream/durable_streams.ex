@@ -200,7 +200,6 @@ if Code.ensure_loaded?(Req) do
       %{
         type: "durable-streams",
         url: Keyword.get(config, :reader_url, config[:url]) <> path,
-        token: nil,
         last: kept.last,
         offset: kept.offset
       }
