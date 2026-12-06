@@ -93,7 +93,7 @@ defmodule PhoenixDurableChannel.Channel do
        do: read(stream, last, socket)
 
   defp durable_in(stream, "phx_reader", _payload, socket, _app),
-    do: {:reply, {:ok, stream.reader(socket)}, socket}
+    do: {:reply, {:ok, issued_reader(stream, socket)}, socket}
 
   defp durable_in(stream, event, {:durable, number, payload}, socket, app)
        when is_integer(number) and number > 0,
@@ -111,12 +111,15 @@ defmodule PhoenixDurableChannel.Channel do
 
   @doc false
   def handle_info(_channel, :phx_replaced, socket, _app), do: replaced(socket)
-  def handle_info(channel, :phx_durable_joined, socket, _app), do: joined(channel, socket)
+
+  def handle_info(channel, {:phx_durable_joined, token_held}, socket, _app),
+    do: joined(channel, socket, token_held)
+
   def handle_info(_channel, message, socket, app), do: app.(message, socket)
 
   @doc false
-  def join(%{"phx_durable" => true}, join) do
-    send(self(), :phx_durable_joined)
+  def join(%{"phx_durable" => true} = params, join) do
+    send(self(), {:phx_durable_joined, Map.get(params, "phx_token_held") == true})
 
     case join.() do
       {:ok, socket} -> durable_join(%{}, socket)
@@ -132,13 +135,19 @@ defmodule PhoenixDurableChannel.Channel do
     {:ok, Map.put(reply, :phx_durable, true), Socket.assign(socket, :phx_durable, true)}
   end
 
-  defp joined(channel, socket) do
+  defp issued_reader(stream, socket) do
+    if Code.ensure_loaded?(stream) and function_exported?(stream, :read_token, 1),
+      do: Map.put(stream.reader(socket), :token, stream.read_token(socket)),
+      else: stream.reader(socket)
+  end
+
+  defp joined(channel, socket, token_held) do
     take_over(socket)
     emit(:register, socket)
 
     socket = Socket.assign(socket, :phx_fence, fence())
     stream = channel.durable_stream(socket)
-    reader = stream.reader(socket)
+    reader = if token_held, do: stream.reader(socket), else: issued_reader(stream, socket)
     emit(:reader, socket, %{last: reader.last})
 
     Phoenix.Channel.push(socket, "phx_reader", reader)

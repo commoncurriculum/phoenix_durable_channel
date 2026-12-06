@@ -157,7 +157,9 @@ export class Durable implements ChannelExtension {
   }
 
   joinParams(params: Params): Params {
-    return { ...params, phx_durable: true }
+    return this.reader.getSnapshot().context.published.token != null
+      ? { ...params, phx_durable: true, phx_token_held: true }
+      : { ...params, phx_durable: true }
   }
 
   refuses(response: unknown): boolean {

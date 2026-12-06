@@ -289,6 +289,56 @@ test("the server names a Durable Streams store, and a node whose next number ano
   expect(seen).toEqual(["one", "two", "another node", "four"])
 })
 
+test("a rejoin keeps the read token the channel holds: the server mints none, and the channel reads on with it", async () => {
+  const topic = durableTopic("kept-token")
+  const socket = openSocket("/socket", fast)
+  socket.connect()
+  const published: Array<unknown> = []
+  socket.onMessage((message) => {
+    if (message.topic === topic && message.event === "phx_reader")
+      published.push(Object.hasOwn(message.payload as PublishedReader, "token"))
+  })
+  const tokens: Array<unknown> = []
+  const failures: Array<() => void> = []
+  const channel = socket.channel(
+    topic,
+    { stream: "durable-streams" },
+    {
+      durable: true,
+      after: 0,
+      readers: {
+        "durable-streams": (reader, refresh) => ({
+          read: (from, callbacks) => {
+            tokens.push(reader["token"])
+            failures.push(() => callbacks.failed("cut"))
+            return builtInReaders["durable-streams"]!(reader, refresh).read(from, callbacks)
+          },
+        }),
+      },
+    },
+  )
+  const seen = updates(channel)
+  let errors = 0
+  channel.onError(() => errors++)
+  await join(channel)
+  await publish(channel, "one")
+  await waitFor(() => seen.length === 1)
+
+  channel.push("publish_event", { event: "phx_reply" })
+  await waitFor(() => errors === 1)
+  await waitFor(() => channel.state === "joined")
+  await waitFor(() => published.length === 2)
+  failures.at(-1)!()
+  await waitFor(() => tokens.length === 2)
+  await publish(channel, "two")
+  await waitFor(() => seen.length === 2)
+
+  expect(seen).toEqual(["one", "two"])
+  expect(published).toEqual([true, false])
+  expect(tokens[0]).toEqual(expect.any(String))
+  expect(tokens).toEqual([tokens[0], tokens[0]])
+})
+
 function collect(stream: DurableStream, after: number, resume: Resume | null = null) {
   const delivered: Array<StreamMessage> = []
   const failures: Array<unknown> = []

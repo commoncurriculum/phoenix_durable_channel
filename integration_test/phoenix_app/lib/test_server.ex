@@ -506,19 +506,20 @@ defmodule TestServer.ExpiringDurableStreams do
   def delivery, do: :store
 
   @impl true
-  def reader(socket) do
-    reader = DurableStreams.reader(socket)
+  def reader(socket), do: DurableStreams.reader(socket)
 
+  @impl true
+  def read_token(socket) do
     case TestServer.Joins.increment("reader:" <> socket.topic) do
       calls when calls <= 2 ->
-        %{reader | token: DurableStreams.token("read", socket.topic, -60)}
+        DurableStreams.token("read", socket.topic, -60)
 
       3 ->
         Process.sleep(900)
-        reader
+        DurableStreams.read_token(socket)
 
       _calls ->
-        reader
+        DurableStreams.read_token(socket)
     end
   end
 end

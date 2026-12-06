@@ -40,6 +40,7 @@ export interface PublishedReader {
   readonly type: string
   readonly last: number
   readonly epoch?: string
+  readonly token?: string | null
   readonly [key: string]: unknown
 }
 

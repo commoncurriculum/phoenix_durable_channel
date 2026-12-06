@@ -200,11 +200,13 @@ if Code.ensure_loaded?(Req) do
       %{
         type: "durable-streams",
         url: Keyword.get(config, :reader_url, config[:url]) <> path,
-        token: token("read", socket.topic),
         last: kept.last,
         offset: kept.offset
       }
     end
+
+    @impl PhoenixDurableChannel.Stream
+    def read_token(socket), do: token("read", socket.topic)
 
     @doc false
     def token(scope, topic, seconds \\ 86_400) do

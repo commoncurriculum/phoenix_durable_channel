@@ -77,6 +77,9 @@ const reader = setup({
   },
 })
 
+const keepToken = (held: PublishedReader, published: PublishedReader): PublishedReader =>
+  "token" in published ? published : { ...published, token: held.token ?? null }
+
 const takeRead = reader.enqueueActions(({ context, event, enqueue }) => {
   assertEvent(event, "READ_REPLY")
   const unseen = [...context.held.values()].filter((message) => message.number > context.from.after)
@@ -105,7 +108,11 @@ export const readerMachine = reader.createMachine({
   }),
   initial: "unpublished",
   on: {
-    PUBLISHED: { actions: assign({ published: ({ event }) => event.reader }) },
+    PUBLISHED: {
+      actions: assign({
+        published: ({ context, event }) => keepToken(context.published, event.reader),
+      }),
+    },
     STOP: ".stopped",
   },
   states: {
