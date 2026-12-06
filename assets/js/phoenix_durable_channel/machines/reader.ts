@@ -78,8 +78,8 @@ const reader = setup({
 })
 
 const keepToken = (held: PublishedReader, published: PublishedReader): PublishedReader =>
-  published["token"] == null && typeof held["token"] === "string"
-    ? { ...published, token: held["token"] }
+  published.token == null && held.token != null && held.type === published.type
+    ? { ...published, token: held.token }
     : published
 
 const takeRead = reader.enqueueActions(({ context, event, enqueue }) => {

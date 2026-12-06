@@ -57,16 +57,17 @@ if Code.ensure_loaded?(S2) do
         endpoint: config()[:basin_endpoint],
         basin: config()[:basin],
         stream: socket.topic,
-        token: read_token(socket, config()[:account_endpoint]),
+        token: nil,
         last: last(socket.topic)
       }
     end
 
-    defp read_token(%{assigns: %{phx_token_held: true}}, _account_endpoint), do: nil
-    defp read_token(_socket, nil), do: nil
+    @impl PhoenixDurableChannel.Stream
+    def read_token(socket), do: read_token(config()[:account_endpoint], socket.topic)
 
-    defp read_token(socket, account_endpoint) do
-      stream = socket.topic
+    defp read_token(nil, _stream), do: nil
+
+    defp read_token(account_endpoint, stream) do
       client = S2.Client.new(S2.Config.new(base_url: account_endpoint, token: config()[:token]))
 
       info = %S2.AccessTokenInfo{

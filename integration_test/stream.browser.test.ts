@@ -324,7 +324,6 @@ test("a rejoin keeps the read token the channel holds: the server mints none, an
   await publish(channel, "one")
   await waitFor(() => seen.length === 1)
 
-  await pause(1100)
   channel.push("publish_event", { event: "phx_reply" })
   await waitFor(() => errors === 1)
   await waitFor(() => channel.state === "joined")

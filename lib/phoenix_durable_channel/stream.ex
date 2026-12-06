@@ -22,5 +22,9 @@ defmodule PhoenixDurableChannel.Stream do
 
   @callback reader(socket :: Phoenix.Socket.t()) :: reader()
 
+  @callback read_token(socket :: Phoenix.Socket.t()) :: String.t() | nil
+
   @callback delivery() :: :channel | :store
+
+  @optional_callbacks read_token: 1
 end

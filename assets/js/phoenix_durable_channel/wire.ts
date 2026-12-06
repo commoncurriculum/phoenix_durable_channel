@@ -102,6 +102,7 @@ const PublishedReader = Schema.Struct(
     type: Schema.String,
     last: Schema.Number,
     epoch: Schema.optionalWith(Schema.String, { exact: true }),
+    token: Schema.optionalWith(Schema.NullOr(Schema.String), { exact: true }),
   },
   Schema.Record({ key: Schema.String, value: Schema.Unknown }),
 )
