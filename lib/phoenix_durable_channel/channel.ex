@@ -93,7 +93,9 @@ defmodule PhoenixDurableChannel.Channel do
        do: read(stream, last, socket)
 
   defp durable_in(stream, "phx_reader", _payload, socket, _app),
-    do: {:reply, {:ok, stream.reader(socket)}, socket}
+    do:
+      {:reply, {:ok, stream.reader(Socket.assign(socket, :phx_token_held, false))},
+       Socket.assign(socket, :phx_token_held, true)}
 
   defp durable_in(stream, event, {:durable, number, payload}, socket, app)
        when is_integer(number) and number > 0,
@@ -115,21 +117,24 @@ defmodule PhoenixDurableChannel.Channel do
   def handle_info(_channel, message, socket, app), do: app.(message, socket)
 
   @doc false
-  def join(%{"phx_durable" => true}, join) do
+  def join(%{"phx_durable" => true} = params, join) do
     send(self(), :phx_durable_joined)
+    held = Map.get(params, "phx_token") == true
 
     case join.() do
-      {:ok, socket} -> durable_join(%{}, socket)
-      {:ok, reply, socket} when is_map(reply) -> durable_join(reply, socket)
+      {:ok, socket} -> durable_join(%{}, socket, held)
+      {:ok, reply, socket} when is_map(reply) -> durable_join(reply, socket, held)
       result -> result
     end
   end
 
   def join(_params, join), do: join.()
 
-  defp durable_join(reply, socket) do
+  defp durable_join(reply, socket, held) do
     emit(:join, socket)
-    {:ok, Map.put(reply, :phx_durable, true), Socket.assign(socket, :phx_durable, true)}
+
+    {:ok, Map.put(reply, :phx_durable, true),
+     Socket.assign(socket, phx_durable: true, phx_token_held: held)}
   end
 
   defp joined(channel, socket) do
@@ -142,6 +147,7 @@ defmodule PhoenixDurableChannel.Channel do
     emit(:reader, socket, %{last: reader.last})
 
     Phoenix.Channel.push(socket, "phx_reader", reader)
+    socket = Socket.assign(socket, :phx_token_held, true)
     {:noreply, Socket.assign(socket, :phx_received, count(stream, socket, reader.last))}
   end
 

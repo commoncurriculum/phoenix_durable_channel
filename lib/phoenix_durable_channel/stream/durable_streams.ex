@@ -200,11 +200,14 @@ if Code.ensure_loaded?(Req) do
       %{
         type: "durable-streams",
         url: Keyword.get(config, :reader_url, config[:url]) <> path,
-        token: token("read", socket.topic),
+        token: read_token(socket),
         last: kept.last,
         offset: kept.offset
       }
     end
+
+    defp read_token(%{assigns: %{phx_token_held: true}}), do: nil
+    defp read_token(socket), do: token("read", socket.topic)
 
     @doc false
     def token(scope, topic, seconds \\ 86_400) do
