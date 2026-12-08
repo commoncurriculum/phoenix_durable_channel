@@ -4,6 +4,15 @@ if Code.ensure_loaded?(S2) do
 
     @first_page 16
     @largest_page 1000
+    @largest_record 1_048_576
+    @envelope 65_536
+
+    @impl PhoenixDurableChannel.Stream
+    def child_spec(options),
+      do: Supervisor.child_spec({S2, Keyword.merge(config(), options)}, id: __MODULE__)
+
+    @impl PhoenixDurableChannel.Stream
+    def max_payload_bytes, do: @largest_record - @envelope
 
     @impl PhoenixDurableChannel.Stream
     def append(socket, event, payload, received) do
@@ -117,6 +126,14 @@ if Code.ensure_loaded?(S2) do
       end
     end
 
+    @impl PhoenixDurableChannel.Stream
+    def read(topic, number, limit) do
+      for %{headers: []} = record <- records(topic, number, number + limit) do
+        %{"event" => event, "payload" => payload} = Jason.decode!(record.body)
+        {record.seq_num + 1, event, payload}
+      end
+    end
+
     defp records(stream, from, before) do
       case S2.read(config()[:name], stream, seq_num: from, count: before - from, clamp: true) do
         {:ok, %S2.V1.ReadBatch{records: []}} ->
@@ -126,6 +143,9 @@ if Code.ensure_loaded?(S2) do
           next = List.last(records).seq_num + 1
           read = Enum.filter(records, fn record -> record.seq_num < before end)
           if next < before, do: read ++ records(stream, next, before), else: read
+
+        {:error, %S2.Error{status: 416}} ->
+          []
 
         {:error, error} ->
           raise "S2 refused a read of #{stream}: #{inspect(error)}"

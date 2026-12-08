@@ -56,3 +56,46 @@ test.each(["memory", "mongo", "s2", "durable-streams"])(
     })
   },
 )
+
+type Read = { messages: Array<{ number: number; event: string; payload: { body: string } }> }
+
+async function read(channel: Channel, after: number, limit: number): Promise<Read["messages"]> {
+  return ((await answer(channel.push("read", { after, limit }))).response as Read).messages
+}
+
+test.each(["memory", "mongo", "s2", "durable-streams"])(
+  "the %s store reads back the messages after a number, at most a limit of them",
+  async (store) => {
+    const topic = `durable:read-${store}:${Math.random().toString(36).slice(2)}`
+    const socket = openSocket("/socket", fast)
+    socket.connect()
+    const channel = socket.channel(topic, { stream: store }, { durable: true, after: 0 })
+    await join(channel)
+    for (const body of ["one", "two", "three"]) {
+      expect((await answer(channel.push("publish", { body }))).status).toBe("ok")
+    }
+
+    const updates = (await read(channel, 0, 100)).filter((message) => message.event === "update")
+    expect(updates.map((message) => message.payload.body)).toEqual(["one", "two", "three"])
+    expect(await read(channel, updates[0]!.number, 1)).toEqual([updates[1]])
+    await new Promise<void>((resolve) => socket.disconnect(resolve))
+  },
+)
+
+test.each(["mongo", "s2", "durable-streams"])(
+  "the %s store takes a payload as large as its max_payload_bytes",
+  async (store) => {
+    const topic = `durable:largest-${store}:${Math.random().toString(36).slice(2)}`
+    const socket = openSocket("/socket", fast)
+    socket.connect()
+    const channel = socket.channel(topic, { stream: store }, { durable: true, after: 0 })
+    await join(channel)
+    const published = await answer(channel.push("publish_largest", {}))
+    expect(published.status).toBe("ok")
+    const { bytes } = published.response as { bytes: number }
+
+    const largest = (await read(channel, 0, 100)).filter((message) => message.event === "largest")
+    expect(largest.map((message) => JSON.stringify(message.payload).length)).toEqual([bytes])
+    await new Promise<void>((resolve) => socket.disconnect(resolve))
+  },
+)

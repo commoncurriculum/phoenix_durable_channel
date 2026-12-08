@@ -126,6 +126,17 @@ defmodule PhoenixDurableChannel.Stream.Memory do
   def append(socket, event, payload, received),
     do: GenServer.call(__MODULE__, {:append, socket.topic, event, payload, received})
 
+  @impl PhoenixDurableChannel.Stream
+  def read(topic, number, limit) do
+    topic
+    |> kept()
+    |> Map.fetch!(:messages)
+    |> Enum.filter(fn message -> message.number > number end)
+    |> Enum.reverse()
+    |> Enum.take(limit)
+    |> Enum.map(fn message -> {message.number, message.event, message.payload} end)
+  end
+
   @impl PhoenixDurableChannel.Stream.ThroughChannel
   def since(socket, number, limit) do
     :ok = GenServer.call(__MODULE__, {:watch, socket.topic, self()})
@@ -133,16 +144,18 @@ defmodule PhoenixDurableChannel.Stream.Memory do
     sent = min(kept.latest, number + limit)
 
     messages =
-      kept.messages
-      |> Enum.filter(fn message -> message.number > number and message.number <= sent end)
-      |> Enum.reverse()
-      |> Enum.map(fn message -> {message.number, message.event, message.payload} end)
+      socket.topic
+      |> read(number, limit)
+      |> Enum.filter(fn {read, _event, _payload} -> read <= sent end)
 
     %{messages: messages, sent: sent, latest: kept.latest, epoch: kept.epoch}
   end
 
   @impl PhoenixDurableChannel.Stream.ThroughChannel
   def epoch(socket), do: kept(socket.topic).epoch
+
+  @impl PhoenixDurableChannel.Stream
+  def max_payload_bytes, do: :infinity
 
   @impl PhoenixDurableChannel.Stream
   def delivery, do: :channel

@@ -4,6 +4,15 @@ if Code.ensure_loaded?(Mongo) do
     @behaviour PhoenixDurableChannel.Stream.ThroughChannel
 
     @epoch "mongo"
+    @largest_document 16_777_216
+    @envelope 65_536
+
+    @impl PhoenixDurableChannel.Stream
+    def child_spec(_options),
+      do: Supervisor.child_spec({Task, &create_indexes/0}, id: __MODULE__)
+
+    @impl PhoenixDurableChannel.Stream
+    def max_payload_bytes, do: @largest_document - @envelope
 
     def create_indexes,
       do:
@@ -52,7 +61,7 @@ if Code.ensure_loaded?(Mongo) do
         topic: topic,
         number: number,
         event: event,
-        payload: payload,
+        payload: Jason.encode!(payload),
         received: received
       }
 
@@ -64,21 +73,27 @@ if Code.ensure_loaded?(Mongo) do
       end
     end
 
+    @impl PhoenixDurableChannel.Stream
+    def read(topic, number, limit) do
+      topology()
+      |> Mongo.find(collection(), %{topic: topic, number: %{"$gt" => number}},
+        sort: [number: 1],
+        limit: limit
+      )
+      |> Enum.map(fn document ->
+        {document["number"], document["event"], Jason.decode!(document["payload"])}
+      end)
+    end
+
     @impl PhoenixDurableChannel.Stream.ThroughChannel
     def since(socket, number, limit) do
       latest = last(socket.topic)
       sent = min(latest, number + limit)
 
       messages =
-        topology()
-        |> Mongo.find(
-          collection(),
-          %{topic: socket.topic, number: %{"$gt" => number, "$lte" => sent}},
-          sort: [number: 1]
-        )
-        |> Enum.map(fn document ->
-          {document["number"], document["event"], document["payload"]}
-        end)
+        socket.topic
+        |> read(number, limit)
+        |> Enum.filter(fn {read, _event, _payload} -> read <= sent end)
 
       %{messages: messages, sent: sent, latest: latest, epoch: @epoch}
     end

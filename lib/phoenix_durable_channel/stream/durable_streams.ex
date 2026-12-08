@@ -4,6 +4,8 @@ if Code.ensure_loaded?(Req) do
     use GenServer
 
     @table __MODULE__
+    @largest_row 2_000_000
+    @envelope 65_536
 
     def start_link(options), do: GenServer.start_link(__MODULE__, options, name: __MODULE__)
 
@@ -151,27 +153,53 @@ if Code.ensure_loaded?(Req) do
     end
 
     defp read_to_end(topic, kept) do
-      response = get(topic, kept.offset)
+      {messages, offset} = messages(topic, kept.offset)
 
       read =
-        response.body
-        |> Jason.decode!()
-        |> Enum.reduce(kept, fn message, kept ->
+        Enum.reduce(messages, kept, fn message, kept ->
           if message["number"] > kept.last,
             do: %{kept | last: message["number"], received: message["received"] || kept.received},
             else: kept
         end)
 
-      read = %{
-        read
-        | offset: hd(Req.Response.get_header(response, "stream-next-offset")),
-          given: read.last
-      }
-
-      if Req.Response.get_header(response, "stream-up-to-date") == ["true"],
-        do: read,
-        else: read_to_end(topic, read)
+      %{read | offset: offset, given: read.last}
     end
+
+    @impl PhoenixDurableChannel.Stream
+    def read(topic, number, limit) do
+      {messages, _offset} = messages(topic, "-1")
+
+      messages
+      |> Enum.filter(fn message -> message["number"] > number end)
+      |> Enum.take(limit)
+      |> Enum.map(fn message -> {message["number"], message["event"], message["payload"]} end)
+    end
+
+    defp messages(topic, offset) do
+      response = get(topic, offset)
+
+      case response.status do
+        404 ->
+          {[], offset}
+
+        status when status in 200..299 ->
+          messages = Jason.decode!(response.body)
+          next = hd(Req.Response.get_header(response, "stream-next-offset"))
+
+          if Req.Response.get_header(response, "stream-up-to-date") == ["true"] do
+            {messages, next}
+          else
+            {more, last} = messages(topic, next)
+            {messages ++ more, last}
+          end
+
+        status ->
+          raise "Durable Streams refused a read of #{topic}: HTTP #{status}"
+      end
+    end
+
+    @impl PhoenixDurableChannel.Stream
+    def max_payload_bytes, do: @largest_row - @envelope
 
     defp get(topic, offset),
       do:

@@ -2,26 +2,21 @@ defmodule JepsenServer.Application do
   use Application
 
   def start(_type, _args) do
+    store = Application.fetch_env!(:jepsen_server, :store)
+
+    connection =
+      case store do
+        PhoenixDurableChannel.Stream.Mongo ->
+          [{Mongo, name: JepsenServer.Mongo, url: "mongodb://127.0.0.1:27017/jepsen"}]
+
+        _store ->
+          []
+      end
+
     children =
-      Map.fetch!(
-        %{
-          PhoenixDurableChannel.Stream.Mongo => [
-            {Mongo, name: JepsenServer.Mongo, url: "mongodb://127.0.0.1:27017/jepsen"},
-            {Task, &PhoenixDurableChannel.Stream.Mongo.create_indexes/0}
-          ],
-          PhoenixDurableChannel.Stream.S2 => [
-            {S2,
-             name: JepsenServer.S2,
-             basin: PhoenixDurableChannel.Stream.S2.config()[:basin],
-             basin_endpoint: PhoenixDurableChannel.Stream.S2.config()[:basin_endpoint]}
-          ],
-          PhoenixDurableChannel.Stream.DurableStreams => [
-            PhoenixDurableChannel.Stream.DurableStreams
-          ]
-        },
-        Application.fetch_env!(:jepsen_server, :store)
-      ) ++
+      connection ++
         [
+          store,
           {Phoenix.PubSub, name: JepsenServer.PubSub},
           {JepsenServer.Peers, Application.fetch_env!(:jepsen_server, :peers)},
           JepsenServer.Endpoint

@@ -8,12 +8,9 @@ defmodule TestServer.Application do
       TestServer.Traces,
       {PhoenixDurableChannel.Stream.Memory, kept: 2000, forget_after: 2000},
       {PhoenixDurableChannel.Stream.DurableStreams, keep_offsets_for: 2000},
-      {S2,
-       name: TestServer.S2,
-       basin: "phoenix-durable-channel",
-       basin_endpoint: "http://127.0.0.1:4401"},
+      PhoenixDurableChannel.Stream.S2,
       TestServer.Repo,
-      {Task, &PhoenixDurableChannel.Stream.Mongo.create_indexes/0},
+      PhoenixDurableChannel.Stream.Mongo,
       TestServer.Presence,
       TestServer.Endpoint
     ]
@@ -391,6 +388,15 @@ defmodule TestServer.SlowMemory do
   def delivery, do: :channel
 
   @impl true
+  defdelegate child_spec(options), to: Memory
+
+  @impl true
+  defdelegate max_payload_bytes, to: Memory
+
+  @impl true
+  defdelegate read(topic, number, limit), to: Memory
+
+  @impl true
   def epoch(socket), do: Memory.epoch(socket)
 
   @impl true
@@ -435,6 +441,15 @@ defmodule TestServer.Contended do
   def delivery, do: :channel
 
   @impl true
+  defdelegate child_spec(options), to: Memory
+
+  @impl true
+  defdelegate max_payload_bytes, to: Memory
+
+  @impl true
+  defdelegate read(topic, number, limit), to: Memory
+
+  @impl true
   def epoch(socket), do: Memory.epoch(socket)
 
   @impl true
@@ -460,6 +475,15 @@ defmodule TestServer.Unreadable do
 
   @impl true
   def delivery, do: :store
+
+  @impl true
+  defdelegate child_spec(options), to: Memory
+
+  @impl true
+  defdelegate max_payload_bytes, to: Memory
+
+  @impl true
+  defdelegate read(topic, number, limit), to: Memory
 end
 
 defmodule TestServer.Elsewhere do
@@ -478,6 +502,15 @@ defmodule TestServer.Elsewhere do
 
   @impl true
   def delivery, do: :store
+
+  @impl true
+  defdelegate child_spec(options), to: PhoenixDurableChannel.Stream.S2
+
+  @impl true
+  defdelegate max_payload_bytes, to: PhoenixDurableChannel.Stream.S2
+
+  @impl true
+  defdelegate read(topic, number, limit), to: PhoenixDurableChannel.Stream.S2
 
   @impl true
   def reader(socket),
@@ -507,6 +540,15 @@ defmodule TestServer.ExpiringDurableStreams do
 
   @impl true
   def reader(socket), do: DurableStreams.reader(socket)
+
+  @impl true
+  defdelegate child_spec(options), to: DurableStreams
+
+  @impl true
+  defdelegate max_payload_bytes, to: DurableStreams
+
+  @impl true
+  defdelegate read(topic, number, limit), to: DurableStreams
 
   @impl true
   def read_token(socket) do
@@ -639,6 +681,21 @@ defmodule TestServer.DurableChannel do
   def handle_in("publish_large", _payload, socket) do
     push_durable(socket, "large", %{body: String.duplicate("x", 600_000)})
     {:reply, :ok, socket}
+  end
+
+  def handle_in("publish_largest", _payload, socket) do
+    bytes = durable_stream(socket).max_payload_bytes()
+    body = String.duplicate("x", bytes - byte_size(Jason.encode!(%{body: ""})))
+    push_durable(socket, "largest", %{body: body})
+    {:reply, {:ok, %{bytes: bytes}}, socket}
+  end
+
+  def handle_in("read", %{"after" => number, "limit" => limit}, socket) do
+    messages =
+      for {number, event, payload} <- durable_stream(socket).read(socket.topic, number, limit),
+          do: %{number: number, event: event, payload: payload}
+
+    {:reply, {:ok, %{messages: messages}}, socket}
   end
 
   def handle_in("fence", _payload, socket),

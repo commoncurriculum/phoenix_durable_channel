@@ -5,12 +5,21 @@ defmodule PhoenixDurableChannel.Stream do
           optional(atom()) => term()
         }
 
+  @type message :: {pos_integer(), String.t(), map()}
+
+  @callback child_spec(options :: keyword()) :: Supervisor.child_spec()
+
+  @callback max_payload_bytes() :: pos_integer() | :infinity
+
   @callback append(
               socket :: Phoenix.Socket.t(),
               event :: String.t(),
               payload :: map(),
               received :: non_neg_integer() | nil
             ) :: pos_integer()
+
+  @callback read(topic :: String.t(), number :: non_neg_integer(), limit :: pos_integer()) ::
+              [message()]
 
   @callback received(socket :: Phoenix.Socket.t()) :: non_neg_integer()
 

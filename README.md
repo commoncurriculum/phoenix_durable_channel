@@ -82,12 +82,16 @@ A durable message carries its number in a sixth slot of Phoenix's V2 JSON frame,
 
 The store keeps one list per topic, the **stream**: the server's durable messages and the answers to the client's durable pushes, in one numbering, so the client reads what it missed of both the same way. Every message a durable channel appends also carries how many of the client's pushes the server had handled then, so the last message with that count says where the client's pushes got to. Each durable join also appends a count record, a `phx_reply` `{received}`, at the number after the stream's last, and only if nothing landed since it read that last, reading again when something did: so an answer still on its way from a process the join replaced either lands before it and is counted, or is refused.
 
-| Store                                         | Add to `deps`                                                                               | Start in your supervision tree                 | The client reads the server's messages              |
-| --------------------------------------------- | ------------------------------------------------------------------------------------------- | ---------------------------------------------- | --------------------------------------------------- |
-| `PhoenixDurableChannel.Stream.Mongo`          | `mongodb_driver`                                                                            | your `Mongo` topology or Ecto repo, then `create_indexes/0` | through the channel                                 |
-| `PhoenixDurableChannel.Stream.S2`             | `s2_client`                                                                                 | an `S2` client for your basin                  | straight from S2; Phoenix never carries them        |
-| `PhoenixDurableChannel.Stream.DurableStreams` | `req`, and a Durable Streams server such as `durable-streams-cloudflare` on Durable Objects | `PhoenixDurableChannel.Stream.DurableStreams`  | straight from the Durable Streams server            |
-| `PhoenixDurableChannel.Stream.Memory`         | nothing                                                                                     | `PhoenixDurableChannel.Stream.Memory`          | through the channel; one node only, lost on restart |
+Every store starts the same way: put its module in your supervision tree, after whatever connection it uses. Swapping stores is changing the module you name to `use PhoenixDurableChannel.Channel` and to your supervisor, and the store's config; nothing else in your app names a store.
+
+| Store                                         | Add to `deps`                                                                               | Starting it starts                       | `max_payload_bytes/0` | The client reads the server's messages              |
+| --------------------------------------------- | ------------------------------------------------------------------------------------------- | ---------------------------------------- | --------------------- | --------------------------------------------------- |
+| `PhoenixDurableChannel.Stream.Mongo`          | `mongodb_driver`                                                                            | a task that creates its indexes          | 16 MiB less 64 KiB    | through the channel                                 |
+| `PhoenixDurableChannel.Stream.S2`             | `s2_client`                                                                                 | an `S2` client for the configured basin  | 1 MiB less 64 KiB     | straight from S2; Phoenix never carries them        |
+| `PhoenixDurableChannel.Stream.DurableStreams` | `req`, and a Durable Streams server such as `durable-streams-cloudflare` on Durable Objects | the cache of where each stream was read  | 2 MB less 64 KiB      | straight from the Durable Streams server            |
+| `PhoenixDurableChannel.Stream.Memory`         | nothing                                                                                     | the store                                | `:infinity`           | through the channel; one node only, lost on restart |
+
+`max_payload_bytes/0` is the largest JSON-encoded payload, of a `push_durable/3` or of a durable push's answer, that the store always takes: the store's own limit on one record (a MongoDB document, an S2 record, a Durable Object's SQLite row), less 64 KiB for the topic, the event and the rest of the message around the payload. A channel that can push more checks against it and sends something smaller instead, such as a page of the payload or a note to fetch it.
 
 With MongoDB, in `config/runtime.exs`:
 
@@ -102,10 +106,12 @@ and in `lib/my_app/application.ex`:
 ```elixir
 children = [
   {Mongo, name: MyApp.Mongo, url: System.fetch_env!("MONGO_URL")},
-  {Task, &PhoenixDurableChannel.Stream.Mongo.create_indexes/0},
+  PhoenixDurableChannel.Stream.Mongo,
   MyAppWeb.Endpoint
 ]
 ```
+
+The store keeps each payload as JSON text, so its size is the size `max_payload_bytes/0` counts. Its indexes are unique on `{topic, number}`: two nodes appending at once take the same next number, and the index refuses the second, which takes the one after.
 
 If your app already reaches MongoDB through an Ecto repo on `Mongo.Ecto` (`mongodb_ecto`), give the repo in place of `name` and start no `Mongo` of your own. The store then uses the repo's MongoDB connection pool, though not the repo's default options or its Ecto telemetry:
 
@@ -116,7 +122,7 @@ config :phoenix_durable_channel, PhoenixDurableChannel.Stream.Mongo,
 
 children = [
   MyApp.Repo,
-  {Task, &PhoenixDurableChannel.Stream.Mongo.create_indexes/0},
+  PhoenixDurableChannel.Stream.Mongo,
   MyAppWeb.Endpoint
 ]
 ```
@@ -136,10 +142,12 @@ and in `lib/my_app/application.ex`:
 
 ```elixir
 children = [
-  {S2, name: MyApp.S2, basin: "my-basin", basin_endpoint: "https://{basin}.b.aws.s2.dev"},
+  PhoenixDurableChannel.Stream.S2,
   MyAppWeb.Endpoint
 ]
 ```
+
+It starts the `S2` client named `name` from this config.
 
 The library never creates a stream, so make the basin with `create_stream_on_append` and `create_stream_on_read` on. On a basin without them every durable join fails, because the topic's stream is not found.
 
@@ -309,7 +317,7 @@ Both directions are one list: the topic's stream.
 
 ## Stores
 
-One behaviour, `PhoenixDurableChannel.Stream`: `append/4` numbers and keeps a message with the count of the client's pushes handled; `received/1` reads that count from the last message that has one; `count/3` appends the join's count record at `last + 1` and returns its number, or `:moved` when something already took it; `reader/1` is how the client reads them, pushed after the join as `phx_reader`, so the client needs no configuration of its own; and `read_token/1`, optional, makes the token a store read with, which the channel puts in the reader only when the client needs one.
+One behaviour, `PhoenixDurableChannel.Stream`: `child_spec/1` starts what the store needs; `max_payload_bytes/0` is the largest payload it always takes; `append/4` numbers and keeps a message with the count of the client's pushes handled; `read/3` returns the messages after a number, at most a limit of them, as `{number, event, payload}`, oldest first, passing the store's own records such as S2's fences; `received/1` reads that count from the last message that has one; `count/3` appends the join's count record at `last + 1` and returns its number, or `:moved` when something already took it; `reader/1` is how the client reads them, pushed after the join as `phx_reader`, so the client needs no configuration of its own; and `read_token/1`, optional, makes the token a store read with, which the channel puts in the reader only when the client needs one.
 
 | Store            | Where                                                                                               | `phx_reader`                                          |
 | ---------------- | --------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
