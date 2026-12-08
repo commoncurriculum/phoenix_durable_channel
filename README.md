@@ -338,7 +338,7 @@ One behaviour, `PhoenixDurableChannel.Stream`: `child_spec/1` starts what the st
 | `DurableStreams` | a Durable Streams stream per topic                                                                  | `{type: "durable-streams", url, token, last, offset}` |
 | `Memory`         | the node's memory; each node's own numbering (an epoch), lost on restart                            | `{type: "phoenix", last, epoch}`                      |
 
-Every stream says how its messages reach the client with `delivery/0`. One that returns `:channel` also implements `PhoenixDurableChannel.Stream.ThroughChannel` (`epoch/1`) and is read through the channel, with its `read/3` and `reader/1`. One that returns `:store` is read from the store's own protocol.
+Every stream says how its messages reach the client with `delivery/0`. One that returns `:channel` also implements `PhoenixDurableChannel.Stream.ThroughChannel` (`epoch/1`), returns `%{type: "phoenix", last, epoch}` from `reader/1`, and is read through the channel, with its `read/3` and that reader. One that returns `:store` is read from the store's own protocol.
 
 **Read through the channel** (`Mongo`, `Memory`, or your own `ThroughChannel`):
 
