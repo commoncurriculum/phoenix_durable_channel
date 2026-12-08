@@ -10,6 +10,7 @@ if Code.ensure_loaded?(Mongo) do
     @impl PhoenixDurableChannel.Stream
     def child_spec(_options), do: %{id: __MODULE__, start: {__MODULE__, :start_link, []}}
 
+    @doc false
     def start_link do
       indexes = [
         [key: [topic: 1, number: 1], name: "topic_number", unique: true],

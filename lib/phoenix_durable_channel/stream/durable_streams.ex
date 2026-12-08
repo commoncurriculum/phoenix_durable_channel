@@ -134,12 +134,16 @@ if Code.ensure_loaded?(Req) do
       known =
         case kept(topic) do
           nil ->
-            Req.put!(url(topic),
-              headers: [
-                authorization: "Bearer " <> token("write", topic),
-                content_type: "application/json"
-              ]
-            )
+            response =
+              Req.put!(url(topic),
+                headers: [
+                  authorization: "Bearer " <> token("write", topic),
+                  content_type: "application/json"
+                ]
+              )
+
+            if response.status not in 200..299,
+              do: raise("Durable Streams refused to create #{topic}: HTTP #{response.status}")
 
             %{given: 0, offset: "-1", last: 0, received: 0}
 
@@ -153,7 +157,11 @@ if Code.ensure_loaded?(Req) do
     end
 
     defp read_to_end(topic, kept) do
-      {messages, offset} = messages(topic, kept.offset)
+      {messages, offset} =
+        case messages(topic, kept.offset) do
+          :missing -> raise "Durable Streams has no stream #{topic}"
+          read -> read
+        end
 
       read =
         Enum.reduce(messages, kept, fn message, kept ->
