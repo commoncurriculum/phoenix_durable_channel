@@ -83,6 +83,21 @@ test.each(["memory", "mongo", "s2", "durable-streams"])(
   },
 )
 
+test.each(["memory", "mongo", "s2", "durable-streams"])(
+  "the %s store reads no messages from a topic nothing wrote to",
+  async (store) => {
+    const topic = `durable:read-${store}:${Math.random().toString(36).slice(2)}`
+    const socket = openSocket("/socket", fast)
+    socket.connect()
+    const channel = socket.channel(topic, { stream: store }, { durable: true, after: 0 })
+    await join(channel)
+    const unwritten = `durable:unwritten-${store}:${Math.random().toString(36).slice(2)}`
+    const reply = await answer(channel.push("read", { after: 0, limit: 10, topic: unwritten }))
+    expect((reply.response as Read).messages).toEqual([])
+    await new Promise<void>((resolve) => socket.disconnect(resolve))
+  },
+)
+
 test.each(["mongo", "s2", "durable-streams"])(
   "the %s store takes a payload as large as its max_payload_bytes",
   async (store) => {

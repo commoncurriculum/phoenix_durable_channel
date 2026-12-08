@@ -138,20 +138,6 @@ defmodule PhoenixDurableChannel.Stream.Memory do
   end
 
   @impl PhoenixDurableChannel.Stream.ThroughChannel
-  def since(socket, number, limit) do
-    :ok = GenServer.call(__MODULE__, {:watch, socket.topic, self()})
-    kept = kept(socket.topic)
-    sent = min(kept.latest, number + limit)
-
-    messages =
-      socket.topic
-      |> read(number, limit)
-      |> Enum.filter(fn {read, _event, _payload} -> read <= sent end)
-
-    %{messages: messages, sent: sent, latest: kept.latest, epoch: kept.epoch}
-  end
-
-  @impl PhoenixDurableChannel.Stream.ThroughChannel
   def epoch(socket), do: kept(socket.topic).epoch
 
   @impl PhoenixDurableChannel.Stream

@@ -366,57 +366,61 @@ defmodule TestServer.PresenceChannel do
   end
 end
 
+defmodule TestServer.DelegatingStream do
+  defmacro __using__(to: store) do
+    quote do
+      @behaviour PhoenixDurableChannel.Stream
+
+      @impl true
+      defdelegate child_spec(options), to: unquote(store)
+
+      @impl true
+      defdelegate max_payload_bytes, to: unquote(store)
+
+      @impl true
+      defdelegate append(socket, event, payload, received), to: unquote(store)
+
+      @impl true
+      defdelegate read(topic, number, limit), to: unquote(store)
+
+      @impl true
+      defdelegate received(socket), to: unquote(store)
+
+      @impl true
+      defdelegate count(socket, last, received), to: unquote(store)
+
+      @impl true
+      defdelegate reader(socket), to: unquote(store)
+
+      @impl true
+      defdelegate delivery, to: unquote(store)
+
+      defoverridable read: 3, count: 3, reader: 1, delivery: 0
+    end
+  end
+end
+
 defmodule TestServer.SlowMemory do
-  @behaviour PhoenixDurableChannel.Stream
+  use TestServer.DelegatingStream, to: PhoenixDurableChannel.Stream.Memory
   @behaviour PhoenixDurableChannel.Stream.ThroughChannel
-  alias PhoenixDurableChannel.Stream.Memory
 
   @impl true
-  def append(socket, event, payload, received),
-    do: Memory.append(socket, event, payload, received)
+  defdelegate epoch(socket), to: PhoenixDurableChannel.Stream.Memory
 
   @impl true
-  def received(socket), do: Memory.received(socket)
-
-  @impl true
-  def count(socket, last, received), do: Memory.count(socket, last, received)
-
-  @impl true
-  def reader(socket), do: Memory.reader(socket)
-
-  @impl true
-  def delivery, do: :channel
-
-  @impl true
-  defdelegate child_spec(options), to: Memory
-
-  @impl true
-  defdelegate max_payload_bytes, to: Memory
-
-  @impl true
-  defdelegate read(topic, number, limit), to: Memory
-
-  @impl true
-  def epoch(socket), do: Memory.epoch(socket)
-
-  @impl true
-  def since(socket, number, limit) do
-    if TestServer.Joins.increment("read:" <> socket.topic) == 1, do: Process.sleep(300)
-    Memory.since(socket, number, limit)
+  def read(topic, number, limit) do
+    if TestServer.Joins.increment("read:" <> topic) == 1, do: Process.sleep(300)
+    PhoenixDurableChannel.Stream.Memory.read(topic, number, limit)
   end
 end
 
 defmodule TestServer.Contended do
-  @behaviour PhoenixDurableChannel.Stream
+  use TestServer.DelegatingStream, to: PhoenixDurableChannel.Stream.Memory
   @behaviour PhoenixDurableChannel.Stream.ThroughChannel
   alias PhoenixDurableChannel.Stream.Memory
 
   @impl true
-  def append(socket, event, payload, received),
-    do: Memory.append(socket, event, payload, received)
-
-  @impl true
-  def received(socket), do: Memory.received(socket)
+  defdelegate epoch(socket), to: Memory
 
   @impl true
   def count(socket, last, received) do
@@ -433,84 +437,17 @@ defmodule TestServer.Contended do
 
     Memory.count(socket, last, received)
   end
-
-  @impl true
-  def reader(socket), do: Memory.reader(socket)
-
-  @impl true
-  def delivery, do: :channel
-
-  @impl true
-  defdelegate child_spec(options), to: Memory
-
-  @impl true
-  defdelegate max_payload_bytes, to: Memory
-
-  @impl true
-  defdelegate read(topic, number, limit), to: Memory
-
-  @impl true
-  def epoch(socket), do: Memory.epoch(socket)
-
-  @impl true
-  def since(socket, number, limit), do: Memory.since(socket, number, limit)
 end
 
 defmodule TestServer.Unreadable do
-  @behaviour PhoenixDurableChannel.Stream
-  alias PhoenixDurableChannel.Stream.Memory
-
-  @impl true
-  def append(socket, event, payload, received),
-    do: Memory.append(socket, event, payload, received)
-
-  @impl true
-  def received(socket), do: Memory.received(socket)
-
-  @impl true
-  def count(socket, last, received), do: Memory.count(socket, last, received)
-
-  @impl true
-  def reader(socket), do: Memory.reader(socket)
+  use TestServer.DelegatingStream, to: PhoenixDurableChannel.Stream.Memory
 
   @impl true
   def delivery, do: :store
-
-  @impl true
-  defdelegate child_spec(options), to: Memory
-
-  @impl true
-  defdelegate max_payload_bytes, to: Memory
-
-  @impl true
-  defdelegate read(topic, number, limit), to: Memory
 end
 
 defmodule TestServer.Elsewhere do
-  @behaviour PhoenixDurableChannel.Stream
-
-  @impl true
-  def append(socket, event, payload, received),
-    do: PhoenixDurableChannel.Stream.S2.append(socket, event, payload, received)
-
-  @impl true
-  def received(socket), do: PhoenixDurableChannel.Stream.S2.received(socket)
-
-  @impl true
-  def count(socket, last, received),
-    do: PhoenixDurableChannel.Stream.S2.count(socket, last, received)
-
-  @impl true
-  def delivery, do: :store
-
-  @impl true
-  defdelegate child_spec(options), to: PhoenixDurableChannel.Stream.S2
-
-  @impl true
-  defdelegate max_payload_bytes, to: PhoenixDurableChannel.Stream.S2
-
-  @impl true
-  defdelegate read(topic, number, limit), to: PhoenixDurableChannel.Stream.S2
+  use TestServer.DelegatingStream, to: PhoenixDurableChannel.Stream.S2
 
   @impl true
   def reader(socket),
@@ -522,33 +459,8 @@ defmodule TestServer.Elsewhere do
 end
 
 defmodule TestServer.ExpiringDurableStreams do
-  @behaviour PhoenixDurableChannel.Stream
+  use TestServer.DelegatingStream, to: PhoenixDurableChannel.Stream.DurableStreams
   alias PhoenixDurableChannel.Stream.DurableStreams
-
-  @impl true
-  def append(socket, event, payload, received),
-    do: DurableStreams.append(socket, event, payload, received)
-
-  @impl true
-  def received(socket), do: DurableStreams.received(socket)
-
-  @impl true
-  def count(socket, last, received), do: DurableStreams.count(socket, last, received)
-
-  @impl true
-  def delivery, do: :store
-
-  @impl true
-  def reader(socket), do: DurableStreams.reader(socket)
-
-  @impl true
-  defdelegate child_spec(options), to: DurableStreams
-
-  @impl true
-  defdelegate max_payload_bytes, to: DurableStreams
-
-  @impl true
-  defdelegate read(topic, number, limit), to: DurableStreams
 
   @impl true
   def read_token(socket) do
@@ -690,9 +602,11 @@ defmodule TestServer.DurableChannel do
     {:reply, {:ok, %{bytes: bytes}}, socket}
   end
 
-  def handle_in("read", %{"after" => number, "limit" => limit}, socket) do
+  def handle_in("read", %{"after" => number, "limit" => limit} = read, socket) do
+    topic = Map.get(read, "topic", socket.topic)
+
     messages =
-      for {number, event, payload} <- durable_stream(socket).read(socket.topic, number, limit),
+      for {number, event, payload} <- durable_stream(socket).read(topic, number, limit),
           do: %{number: number, event: event, payload: payload}
 
     {:reply, {:ok, %{messages: messages}}, socket}

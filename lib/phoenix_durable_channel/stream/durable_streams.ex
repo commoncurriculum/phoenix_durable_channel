@@ -167,6 +167,7 @@ if Code.ensure_loaded?(Req) do
 
     @impl PhoenixDurableChannel.Stream
     def read(topic, number, limit) do
+      refresh(topic)
       {messages, _offset} = messages(topic, "-1")
 
       messages

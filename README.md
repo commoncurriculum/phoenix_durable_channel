@@ -103,7 +103,7 @@ children = [MyApp.Repo, PhoenixDurableChannel.Stream.configured(), MyAppWeb.Endp
 | `PhoenixDurableChannel.Stream.DurableStreams` | `req`, and a Durable Streams server such as `durable-streams-cloudflare` on Durable Objects | the cache of where each stream was read  | 1 MiB less 64 KiB     | straight from the Durable Streams server            |
 | `PhoenixDurableChannel.Stream.Memory`         | nothing                                                                                     | the store                                | `:infinity`           | through the channel; one node only, lost on restart |
 
-`max_payload_bytes/0` is the largest JSON-encoded payload, of a `push_durable/3` or of a durable push's answer, that the store always takes: the store's own limit on one record (a MongoDB document, an S2 record), less 64 KiB for the topic, the event and the rest of the message around the payload. Durable Streams on `wrangler dev` refuses a message of 1.9 MB with a 500, so its limit is the 1 MiB the tests show it takes. A channel that can push more checks against it and sends something smaller instead, such as a page of the payload or a note to fetch it.
+`max_payload_bytes/0` is the largest JSON-encoded payload, of a `push_durable/3` or of a durable push's answer, that the store always takes: the store's own limit on one record (a MongoDB document, an S2 record), less 64 KiB for the topic, the event and the rest of the message around the payload. Durable Streams on `wrangler dev` refuses a message of 1.9 MB with a 500, so its limit is the 1 MiB the tests show it takes. A channel that can push more checks against it and sends something smaller instead, such as a page of the payload or a note to fetch it. `Memory` has no limit: `:infinity` sorts above every integer, so `bytes <= max_payload_bytes()` holds for it.
 
 With MongoDB, in `config/runtime.exs`:
 
@@ -139,7 +139,7 @@ children = [
 ]
 ```
 
-With S2, in `config/runtime.exs`, where `account_endpoint` issues each client a token for its own stream:
+With S2, in `config/runtime.exs`, where `token` is the one the server appends and reads with, and `account_endpoint` issues each client a token for its own stream:
 
 ```elixir
 config :phoenix_durable_channel, PhoenixDurableChannel.Stream.S2,
@@ -329,7 +329,7 @@ Both directions are one list: the topic's stream.
 
 ## Stores
 
-One behaviour, `PhoenixDurableChannel.Stream`: `child_spec/1` starts what the store needs; `max_payload_bytes/0` is the largest payload it always takes; `append/4` numbers and keeps a message with the count of the client's pushes handled; `read/3` returns the messages after a number, oldest first, as `{number, event, payload}`: the limit of them, or fewer only where the stream ends, passing the store's own records such as S2's fences; `received/1` reads that count from the last message that has one; `count/3` appends the join's count record at `last + 1` and returns its number, or `:moved` when something already took it; `reader/1` is how the client reads them, pushed after the join as `phx_reader`, so the client needs no configuration of its own; and `read_token/1`, optional, makes the token a store read with, which the channel puts in the reader only when the client needs one.
+One behaviour, `PhoenixDurableChannel.Stream`: `child_spec/1` starts what the store needs; `max_payload_bytes/0` is the largest payload it always takes; `append/4` numbers and keeps a message with the count of the client's pushes handled; `read/3` returns the messages after a number, oldest first, as `{number, event, payload}`: the limit of them, or fewer only where the stream ends, passing the store's own records such as S2's fences, and none for a topic nothing wrote to (Durable Streams offsets can't be found by number, so its `read/3` reads the stream from the start); `received/1` reads that count from the last message that has one; `count/3` appends the join's count record at `last + 1` and returns its number, or `:moved` when something already took it; `reader/1` is how the client reads them, pushed after the join as `phx_reader`, so the client needs no configuration of its own; and `read_token/1`, optional, makes the token a store read with, which the channel puts in the reader only when the client needs one.
 
 | Store            | Where                                                                                               | `phx_reader`                                          |
 | ---------------- | --------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
@@ -338,11 +338,11 @@ One behaviour, `PhoenixDurableChannel.Stream`: `child_spec/1` starts what the st
 | `DurableStreams` | a Durable Streams stream per topic                                                                  | `{type: "durable-streams", url, token, last, offset}` |
 | `Memory`         | the node's memory; each node's own numbering (an epoch), lost on restart                            | `{type: "phoenix", last, epoch}`                      |
 
-Every stream says how its messages reach the client with `delivery/0`. One that returns `:channel` also implements `PhoenixDurableChannel.Stream.ThroughChannel` (`since/3` and `epoch/1`) and is read through the channel. One that returns `:store` is read from the store's own protocol.
+Every stream says how its messages reach the client with `delivery/0`. One that returns `:channel` also implements `PhoenixDurableChannel.Stream.ThroughChannel` (`epoch/1`) and is read through the channel, with its `read/3` and `reader/1`. One that returns `:store` is read from the store's own protocol.
 
 **Read through the channel** (`Mongo`, `Memory`, or your own `ThroughChannel`):
 
-- `push_durable/3` pushes each message with its number and the stream's `epoch/1`, and `since/3` answers the client's `phx_read {after}` a page at a time.
+- `push_durable/3` pushes each message with its number and the stream's `epoch/1`, and the channel answers the client's `phx_read {after}` a page at a time, from `read/3`, up to the `last` that `reader/1` gives when the page begins.
 - The server resends what it kept after `after`, then replies `{sent, epoch}`. Until that reply the client holds what arrives in its epoch; after it, each message must be the next one in its epoch. One past it ends the read, as losing the connection does, and so does one the client already passed. Only when the reply's `sent` is below the client's `after` (an `after` past the stream's last number) are passed numbers ignored, until the next one arrives. The client reads again from the last message it delivered. A message in another epoch ends the read too, so a store that numbers afresh under a joined channel is noticed at its first new message.
 - The read has no timeout: a server still paging is still sending. A read the server answers with an error is logged through the socket's `logger` and asked again after a backoff.
 - The epoch names one numbering of the stream. A reply in another epoch ends the read, and the client reads that epoch from where it last got to in it, or from the start.
