@@ -4,7 +4,7 @@ if Code.ensure_loaded?(Req) do
     use GenServer
 
     @table __MODULE__
-    @largest_row 2_000_000
+    @largest_tested 1_048_576
     @envelope 65_536
 
     def start_link(options), do: GenServer.start_link(__MODULE__, options, name: __MODULE__)
@@ -76,12 +76,12 @@ if Code.ensure_loaded?(Req) do
     @impl PhoenixDurableChannel.Stream
     def append(socket, event, payload, received) do
       topic = socket.topic
-      kept = kept(topic) || read(topic)
+      kept = kept(topic) || refresh(topic)
       number = kept.given + 1
 
       case post(topic, number, event, payload, received) do
         :taken ->
-          read(topic)
+          refresh(topic)
           append(socket, event, payload, received)
 
         :posted ->
@@ -96,7 +96,7 @@ if Code.ensure_loaded?(Req) do
 
       case post(topic, last + 1, "phx_reply", %{received: received}, received) do
         :taken ->
-          read(topic)
+          refresh(topic)
           :moved
 
         :posted ->
@@ -130,7 +130,7 @@ if Code.ensure_loaded?(Req) do
       end
     end
 
-    defp read(topic) do
+    defp refresh(topic) do
       known =
         case kept(topic) do
           nil ->
@@ -179,9 +179,6 @@ if Code.ensure_loaded?(Req) do
       response = get(topic, offset)
 
       case response.status do
-        404 ->
-          {[], offset}
-
         status when status in 200..299 ->
           messages = Jason.decode!(response.body)
           next = hd(Req.Response.get_header(response, "stream-next-offset"))
@@ -199,7 +196,7 @@ if Code.ensure_loaded?(Req) do
     end
 
     @impl PhoenixDurableChannel.Stream
-    def max_payload_bytes, do: @largest_row - @envelope
+    def max_payload_bytes, do: @largest_tested - @envelope
 
     defp get(topic, offset),
       do:
@@ -212,7 +209,7 @@ if Code.ensure_loaded?(Req) do
     @impl PhoenixDurableChannel.Stream
     def received(socket) do
       GenServer.cast(__MODULE__, {:watch, socket.topic, self()})
-      read(socket.topic).received
+      refresh(socket.topic).received
     end
 
     @impl PhoenixDurableChannel.Stream
@@ -223,7 +220,7 @@ if Code.ensure_loaded?(Req) do
       GenServer.cast(__MODULE__, {:watch, socket.topic, self()})
       config = config()
       path = "/v1/stream/#{config[:project]}/#{URI.encode_www_form(socket.topic)}"
-      kept = read(socket.topic)
+      kept = refresh(socket.topic)
 
       %{
         type: "durable-streams",

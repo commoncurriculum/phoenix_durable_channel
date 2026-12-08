@@ -9,7 +9,7 @@ if Code.ensure_loaded?(Mongo) do
 
     @impl PhoenixDurableChannel.Stream
     def child_spec(_options),
-      do: Supervisor.child_spec({Task, &create_indexes/0}, id: __MODULE__)
+      do: Supervisor.child_spec({Task, &create_indexes/0}, id: __MODULE__, restart: :transient)
 
     @impl PhoenixDurableChannel.Stream
     def max_payload_bytes, do: @largest_document - @envelope
