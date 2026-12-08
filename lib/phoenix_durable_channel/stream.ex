@@ -36,4 +36,7 @@ defmodule PhoenixDurableChannel.Stream do
   @callback delivery() :: :channel | :store
 
   @optional_callbacks read_token: 1
+
+  @spec configured() :: module()
+  def configured, do: Application.fetch_env!(:phoenix_durable_channel, :stream)
 end

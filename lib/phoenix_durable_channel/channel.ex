@@ -9,7 +9,7 @@ defmodule PhoenixDurableChannel.Channel do
   @invalid {:error, %{reason: "invalid"}}
 
   defmacro __using__(options) do
-    stream = Keyword.fetch!(options, :stream)
+    stream = Keyword.get(options, :stream, quote(do: PhoenixDurableChannel.Stream.configured()))
 
     quote do
       @before_compile PhoenixDurableChannel.Channel

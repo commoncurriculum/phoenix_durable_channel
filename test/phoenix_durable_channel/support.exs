@@ -3,9 +3,11 @@ Application.put_env(:phoenix_durable_channel, PhoenixDurableChannel.Test.Endpoin
   server: false
 )
 
+Application.put_env(:phoenix_durable_channel, :stream, PhoenixDurableChannel.Stream.Memory)
+
 defmodule PhoenixDurableChannel.Test.ClientChannel do
   use Phoenix.Channel
-  use PhoenixDurableChannel.Channel, stream: PhoenixDurableChannel.Stream.Memory
+  use PhoenixDurableChannel.Channel
 
   def join(_topic, _params, socket), do: {:ok, socket}
 

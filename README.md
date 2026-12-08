@@ -82,11 +82,23 @@ A durable message carries its number in a sixth slot of Phoenix's V2 JSON frame,
 
 The store keeps one list per topic, the **stream**: the server's durable messages and the answers to the client's durable pushes, in one numbering, so the client reads what it missed of both the same way. Every message a durable channel appends also carries how many of the client's pushes the server had handled then, so the last message with that count says where the client's pushes got to. Each durable join also appends a count record, a `phx_reply` `{received}`, at the number after the stream's last, and only if nothing landed since it read that last, reading again when something did: so an answer still on its way from a process the join replaced either lands before it and is counted, or is refused.
 
-Every store starts the same way: put its module in your supervision tree, after whatever connection it uses. Swapping stores is changing the module you name to `use PhoenixDurableChannel.Channel` and to your supervisor, and the store's config; nothing else in your app names a store.
+Name the store once, in config:
+
+```elixir
+config :phoenix_durable_channel, stream: PhoenixDurableChannel.Stream.S2
+```
+
+`PhoenixDurableChannel.Stream.configured/0` returns it. Every store starts the same way, so your supervisor starts it by that name, after whatever connection it uses:
+
+```elixir
+children = [MyApp.Repo, PhoenixDurableChannel.Stream.configured(), MyAppWeb.Endpoint]
+```
+
+`use PhoenixDurableChannel.Channel` reads it too, unless the channel names its own with `stream:`. Swapping stores is changing that line and giving the new store its config; nothing else in your app names a store.
 
 | Store                                         | Add to `deps`                                                                               | Starting it starts                       | `max_payload_bytes/0` | The client reads the server's messages              |
 | --------------------------------------------- | ------------------------------------------------------------------------------------------- | ---------------------------------------- | --------------------- | --------------------------------------------------- |
-| `PhoenixDurableChannel.Stream.Mongo`          | `mongodb_driver`                                                                            | a task that creates its indexes          | 16 MiB less 64 KiB    | through the channel                                 |
+| `PhoenixDurableChannel.Stream.Mongo`          | `mongodb_driver`                                                                            | nothing: it creates its indexes first, and startup fails if it can't | 16 MiB less 64 KiB    | through the channel                                 |
 | `PhoenixDurableChannel.Stream.S2`             | `s2_client`                                                                                 | an `S2` client for the configured basin  | 1 MiB less 64 KiB     | straight from S2; Phoenix never carries them        |
 | `PhoenixDurableChannel.Stream.DurableStreams` | `req`, and a Durable Streams server such as `durable-streams-cloudflare` on Durable Objects | the cache of where each stream was read  | 1 MiB less 64 KiB     | straight from the Durable Streams server            |
 | `PhoenixDurableChannel.Stream.Memory`         | nothing                                                                                     | the store                                | `:infinity`           | through the channel; one node only, lost on restart |
@@ -181,7 +193,7 @@ and in `lib/my_app_web/channels/client_channel.ex`:
 ```elixir
 defmodule MyAppWeb.ClientChannel do
   use Phoenix.Channel
-  use PhoenixDurableChannel.Channel, stream: PhoenixDurableChannel.Stream.Mongo
+  use PhoenixDurableChannel.Channel
 
   def join("client:" <> _id, %{"room" => room}, socket) do
     MyAppWeb.Endpoint.subscribe("room:" <> room)
