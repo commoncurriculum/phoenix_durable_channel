@@ -107,7 +107,12 @@ defmodule PhoenixDurableChannel.Channel do
   defp plain_in(_event, {:durable, _number, _payload}, socket, _app),
     do: {:reply, @invalid, socket}
 
-  defp plain_in(event, payload, socket, app), do: app.(event, payload, socket)
+  defp plain_in(event, payload, socket, app) do
+    case app.(event, payload, socket) do
+      {:retry, reason, socket} -> {:reply, {:error, %{phx_not_taken: reason}}, socket}
+      answered -> answered
+    end
+  end
 
   @doc false
   def handle_info(_channel, :phx_replaced, socket, _app), do: replaced(socket)
