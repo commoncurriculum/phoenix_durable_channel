@@ -268,16 +268,17 @@ defmodule PhoenixDurableChannel.Channel do
   end
 
   defp read_pages(stream, last, socket) do
-    reader = stream.reader(socket)
-    sent = min(reader.last, last + @page)
+    latest = stream.reader(socket).last
+    epoch = stream.epoch(socket)
+    sent = min(latest, last + @page)
 
     for {number, event, payload} <- stream.read(socket.topic, last, @page), number <= sent do
-      Phoenix.Channel.push(socket, event, {:durable, number, reader.epoch, payload})
+      Phoenix.Channel.push(socket, event, {:durable, number, epoch, payload})
     end
 
-    if sent < reader.last,
+    if sent < latest,
       do: read_pages(stream, sent, socket),
-      else: {:reply, {:ok, %{sent: sent, epoch: reader.epoch}}, socket}
+      else: {:reply, {:ok, %{sent: sent, epoch: epoch}}, socket}
   end
 
   defp handle_durable(stream, number, socket, handle_in) do

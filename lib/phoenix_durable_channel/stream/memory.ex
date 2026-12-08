@@ -134,7 +134,9 @@ defmodule PhoenixDurableChannel.Stream.Memory do
     |> Enum.filter(fn message -> message.number > number end)
     |> Enum.reverse()
     |> Enum.take(limit)
-    |> Enum.map(fn message -> {message.number, message.event, message.payload} end)
+    |> Enum.map(fn message ->
+      {message.number, message.event, message.payload |> Jason.encode!() |> Jason.decode!()}
+    end)
   end
 
   @impl PhoenixDurableChannel.Stream.ThroughChannel

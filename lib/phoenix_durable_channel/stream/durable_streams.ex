@@ -167,13 +167,16 @@ if Code.ensure_loaded?(Req) do
 
     @impl PhoenixDurableChannel.Stream
     def read(topic, number, limit) do
-      refresh(topic)
-      {messages, _offset} = messages(topic, "-1")
+      case messages(topic, "-1") do
+        :missing ->
+          []
 
-      messages
-      |> Enum.filter(fn message -> message["number"] > number end)
-      |> Enum.take(limit)
-      |> Enum.map(fn message -> {message["number"], message["event"], message["payload"]} end)
+        {messages, _offset} ->
+          messages
+          |> Enum.filter(fn message -> message["number"] > number end)
+          |> Enum.take(limit)
+          |> Enum.map(fn message -> {message["number"], message["event"], message["payload"]} end)
+      end
     end
 
     defp messages(topic, offset) do
@@ -190,6 +193,9 @@ if Code.ensure_loaded?(Req) do
             {more, last} = messages(topic, next)
             {messages ++ more, last}
           end
+
+        404 when offset == "-1" ->
+          :missing
 
         status ->
           raise "Durable Streams refused a read of #{topic}: HTTP #{status}"

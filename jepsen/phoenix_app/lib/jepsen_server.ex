@@ -2,7 +2,7 @@ defmodule JepsenServer.Application do
   use Application
 
   def start(_type, _args) do
-    store = Application.fetch_env!(:jepsen_server, :store)
+    store = PhoenixDurableChannel.Stream.configured()
 
     connection =
       case store do
@@ -66,7 +66,7 @@ end
 defmodule JepsenServer.Channel do
   use Phoenix.Channel
 
-  use PhoenixDurableChannel.Channel, stream: Application.fetch_env!(:jepsen_server, :store)
+  use PhoenixDurableChannel.Channel
 
   @impl true
   def join(_topic, _params, socket), do: {:ok, socket}
