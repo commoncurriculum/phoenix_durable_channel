@@ -78,6 +78,7 @@ test.each(["memory", "mongo", "s2", "durable-streams"])(
     const updates = (await read(channel, 0, 100)).filter((message) => message.event === "update")
     expect(updates.map((message) => message.payload.body)).toEqual(["one", "two", "three"])
     expect(await read(channel, updates[0]!.number, 1)).toEqual([updates[1]])
+    expect(await read(channel, 0, 1)).toHaveLength(1)
     await new Promise<void>((resolve) => socket.disconnect(resolve))
   },
 )

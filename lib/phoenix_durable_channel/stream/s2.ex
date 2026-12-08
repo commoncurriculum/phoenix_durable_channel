@@ -128,10 +128,17 @@ if Code.ensure_loaded?(S2) do
 
     @impl PhoenixDurableChannel.Stream
     def read(topic, number, limit) do
-      for %{headers: []} = record <- records(topic, number, number + limit) do
-        %{"event" => event, "payload" => payload} = Jason.decode!(record.body)
-        {record.seq_num + 1, event, payload}
-      end
+      records = records(topic, number, number + limit)
+
+      messages =
+        for %{headers: []} = record <- records do
+          %{"event" => event, "payload" => payload} = Jason.decode!(record.body)
+          {record.seq_num + 1, event, payload}
+        end
+
+      if length(records) == limit and length(messages) < limit,
+        do: messages ++ read(topic, number + limit, limit - length(messages)),
+        else: messages
     end
 
     defp records(stream, from, before) do
