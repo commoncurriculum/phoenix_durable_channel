@@ -10,26 +10,7 @@ export class ReplyError<Failure = unknown> extends Error {
   }
 }
 
-export interface Answer<Ok, Failure> extends PromiseLike<Ok> {
-  receive(status: "ok", callback: (response: Ok) => void): this
-  receive(status: "error", callback: (response: Failure) => void): this
-  receive(status: ReplyStatus, callback: (response: unknown) => void): this
-}
-
-export function settle<Ok, Failure, A = Ok, B = never>(
-  answer: Answer<Ok, Failure>,
-  onOk?: ((value: Ok) => A | PromiseLike<A>) | null,
-  onFail?: ((reason: unknown) => B | PromiseLike<B>) | null,
-): Promise<A | B> {
-  return new Promise<Ok>((resolve, reject) => {
-    answer
-      .receive("ok", resolve)
-      .receive("error", (response) => reject(new ReplyError<Failure>("error", response)))
-      .receive("timeout", (response) => reject(new ReplyError("timeout", response)))
-  }).then(onOk, onFail)
-}
-
-export class Reply<Ok = unknown, Failure = unknown> implements Answer<Ok, Failure> {
+export class Reply<Ok = unknown, Failure = unknown> implements PromiseLike<Ok> {
   private last: { status: ReplyStatus; response: unknown } | null = null
   private readonly hooks: Array<{
     status: ReplyStatus
@@ -54,6 +35,10 @@ export class Reply<Ok = unknown, Failure = unknown> implements Answer<Ok, Failur
     onOk?: ((value: Ok) => A | PromiseLike<A>) | null,
     onFail?: ((reason: unknown) => B | PromiseLike<B>) | null,
   ): Promise<A | B> {
-    return settle(this, onOk, onFail)
+    return new Promise<Ok>((resolve, reject) => {
+      this.receive("ok", resolve)
+        .receive("error", (response) => reject(new ReplyError<Failure>("error", response)))
+        .receive("timeout", (response) => reject(new ReplyError("timeout", response)))
+    }).then(onOk, onFail)
   }
 }
