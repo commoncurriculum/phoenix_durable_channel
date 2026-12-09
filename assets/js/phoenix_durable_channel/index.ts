@@ -8,7 +8,7 @@ export { Reply, ReplyError } from "./reply"
 export { Serializer } from "./serializer"
 export type { Message } from "./serializer"
 export { Socket } from "./socket"
-export type { ConnectionState, SocketOptions } from "./socket"
+export type { ChannelFor, ConnectionState, SocketOptions, SocketSchema, TopicOf } from "./socket"
 export { DurableStream, S2Stream } from "./stream"
 export type { TracedMessage, TracingOptions, UntracedMessage } from "./tracing"
 export type {
