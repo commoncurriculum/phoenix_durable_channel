@@ -2,14 +2,21 @@ import { expect, inject, onTestFinished } from "vitest"
 import type { Channel } from "../../assets/js/phoenix_durable_channel/channel"
 import type { Push, ReplyStatus } from "../../assets/js/phoenix_durable_channel/push"
 import type { Reply } from "../../assets/js/phoenix_durable_channel/reply"
-import { Socket, type SocketOptions } from "../../assets/js/phoenix_durable_channel/socket"
+import {
+  Socket,
+  type SocketOptions,
+  type SocketSchema,
+} from "../../assets/js/phoenix_durable_channel/socket"
 
 export const phoenixUrl = inject("phoenixUrl")
 
-export function openSocket(path = "/socket", options: SocketOptions = {}): Socket {
+export function openSocket<R extends SocketSchema = SocketSchema>(
+  path = "/socket",
+  options: SocketOptions<R["params"]> = {},
+): Socket<R> {
   const test = expect.getState().currentTestName ?? ""
   const traces = new Map<string, Array<unknown>>()
-  const socket = new Socket(`${phoenixUrl}${path}`, {
+  const socket = new Socket<R>(`${phoenixUrl}${path}`, {
     logger: (kind, message, data) => {
       if (kind !== "durable") return
       const topic = message.slice(0, message.lastIndexOf(" "))

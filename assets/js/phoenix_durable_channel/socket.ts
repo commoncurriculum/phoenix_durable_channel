@@ -32,7 +32,23 @@ import { appendParams, type Params } from "./url"
 
 export type { ConnectionState }
 
-export interface SocketOptions {
+export interface SocketSchema {
+  params: Params
+  channels: Record<string, ChannelSchema>
+}
+
+type Topic<Pattern extends string> = Pattern extends `${infer Head}*${infer Tail}`
+  ? `${Head}${string}${Topic<Tail>}`
+  : Pattern
+type Patterns<R extends SocketSchema> = keyof R["channels"] & string
+export type TopicOf<R extends SocketSchema> = { [P in Patterns<R>]: Topic<P> }[Patterns<R>]
+export type ChannelFor<R extends SocketSchema, T extends string> = {
+  [P in Patterns<R>]: T extends Topic<P> ? R["channels"][P] : never
+}[Patterns<R>] extends infer S extends ChannelSchema
+  ? S
+  : never
+
+export interface SocketOptions<P extends Params = Params> {
   transport?: TransportConstructor
   longPollFallbackMs?: number
   timeout?: number
@@ -44,7 +60,7 @@ export interface SocketOptions {
   debug?: boolean
   sessionStorage?: Storage
   longpollerTimeout?: number
-  params?: Params | (() => Params)
+  params?: P | (() => P)
   authToken?: string | (() => string)
   binaryType?: BinaryType
   vsn?: string
@@ -71,7 +87,7 @@ type StateChangeCallback =
 
 const jitter = (ms: number) => ms + Math.floor(ms * 0.2 * Math.random())
 
-export class Socket {
+export class Socket<R extends SocketSchema = SocketSchema> {
   readonly status: {
     connectionState: ConnectionState
     transport: TransportKind
@@ -98,7 +114,7 @@ export class Socket {
   private stateChangeCallbacks: Array<StateChangeCallback & { ref: string }> = []
   private disconnectCallbacks: Array<() => void> = []
 
-  constructor(endPoint: string, options: SocketOptions = {}) {
+  constructor(endPoint: string, options: SocketOptions<R["params"]> = {}) {
     this.endPoint = `${endPoint}/${TRANSPORTS.websocket}`
     this.timeout = options.timeout ?? DEFAULT_TIMEOUT
     this.vsn = options.vsn ?? DEFAULT_VSN
@@ -116,7 +132,7 @@ export class Socket {
     this.decode =
       (json ? undefined : options.decode) ?? ((raw, callback) => Serializer.decode(raw, callback))
     this.tracing = createTracing(options.tracing)
-    const params = options.params ?? {}
+    const params: Params | (() => Params) = options.params ?? {}
     this.params = typeof params === "function" ? params : () => params
     const authToken = options.authToken
     this.authToken =
@@ -237,7 +253,10 @@ export class Socket {
     return true
   }
 
-  channel<S extends ChannelSchema = ChannelSchema>(topic: string, ...args: JoinArgs<S>): Channel<S>
+  channel<T extends TopicOf<R>>(
+    topic: T,
+    ...args: JoinArgs<ChannelFor<R, T>>
+  ): Channel<ChannelFor<R, T>>
   channel(
     topic: string,
     params: Params | (() => Params) = {},

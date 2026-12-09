@@ -1,7 +1,12 @@
 import { expect, expectTypeOf, test } from "vitest"
-import type { ChannelOptions, JoinArgs } from "../assets/js/phoenix_durable_channel/channel"
+import type {
+  Channel,
+  ChannelOptions,
+  JoinArgs,
+} from "../assets/js/phoenix_durable_channel/channel"
 import { ReplyError } from "../assets/js/phoenix_durable_channel/reply"
-import { openSocket, topic } from "./support/helpers"
+import type { ChannelFor, TopicOf } from "../assets/js/phoenix_durable_channel/socket"
+import { openSocket } from "./support/helpers"
 
 type Room = {
   join: { params: { hello: string }; result: { joins: number; params: { hello: string } } }
@@ -23,14 +28,18 @@ type Durable = {
   pushes: { update: { body: string } }
 }
 
-function durableTopic(name: string): string {
-  return `durable:${name}:${Math.random().toString(36).slice(2)}`
+type Routes = {
+  params: { id?: string }
+  channels: { "room:*": Room; "durable:*": Durable }
 }
 
-test("a channel's schema types its join, its events, their answers and its pushes", async () => {
-  const socket = openSocket()
+const name = () => Math.random().toString(36).slice(2)
+
+test("a socket's routes type each topic's channel: its join, its events, their answers and its pushes", async () => {
+  const socket = openSocket<Routes>()
   socket.connect()
-  const channel = socket.channel<Room>(topic("schema"), { hello: "world" })
+  const channel = socket.channel(`room:schema:${name()}`, { hello: "world" })
+  expectTypeOf(channel).toEqualTypeOf<Channel<Room>>()
 
   const joined = await channel.join()
   expectTypeOf(joined).toEqualTypeOf<Room["join"]["result"]>()
@@ -47,9 +56,9 @@ test("a channel's schema types its join, its events, their answers and its pushe
 })
 
 test("an error answer rejects with the event's error, and a timeout rejects as a timeout", async () => {
-  const socket = openSocket()
+  const socket = openSocket<Routes>()
   socket.connect()
-  const channel = socket.channel<Room>(topic("schema-errors"), { hello: "world" })
+  const channel = socket.channel(`room:schema-errors:${name()}`, { hello: "world" })
   await channel.join()
 
   const refused = await channel.push("error", { reason: "no" }).then(
@@ -67,9 +76,9 @@ test("an error answer rejects with the event's error, and a timeout rejects as a
 })
 
 test("a durable event answers through the same promise", async () => {
-  const socket = openSocket()
+  const socket = openSocket<Routes>()
   socket.connect()
-  const channel = socket.channel<Durable>(durableTopic("schema"), {}, { durable: true })
+  const channel = socket.channel(`durable:schema:${name()}`, {}, { durable: true })
   expect(await channel.join()).toEqual({ phx_durable: true })
 
   const updates: Array<string> = []
@@ -83,7 +92,10 @@ test("a durable event answers through the same promise", async () => {
   expect(updates).toEqual(["hello"])
 })
 
-test("params are required exactly when the schema requires them", () => {
+test("only routed topics open, and params are required exactly when the schema requires them", () => {
+  expectTypeOf<TopicOf<Routes>>().toEqualTypeOf<`room:${string}` | `durable:${string}`>()
+  expectTypeOf<ChannelFor<Routes, "room:lobby">>().toEqualTypeOf<Room>()
+  expectTypeOf<ChannelFor<Routes, "durable:x">>().toEqualTypeOf<Durable>()
   expectTypeOf<JoinArgs<Room>>().toEqualTypeOf<
     [payload: Room["join"]["params"] | (() => Room["join"]["params"]), options?: ChannelOptions]
   >()
