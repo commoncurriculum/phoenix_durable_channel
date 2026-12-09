@@ -253,7 +253,7 @@ The calls and their arguments are the same. The behavior differs where phoenix.j
 
 New socket options: `heartbeatTimeoutMs`, `websocketRetryAfterMs`, `offlineAfterMs`, `activity` (an `ActivityTracker` from `@supergrain/activity`), `disconnectAfterInactiveMs`, and `tracing` ([Tracing](#tracing)). `socket.status` and `channel.status` are reactive supergrain objects (`connectionState`, `transport`, `online`; `state`).
 
-A socket takes a schema of its connect params and its routes, the topic patterns of the server's `channel "room:*", RoomChannel` lines, each with its channel's join, events and pushes. `socket.channel` then takes only a routed topic, and every call on the channel is checked against its route's schema. A join, a push and a durable push can each be awaited: `"ok"` resolves with the answer, and `"error"` or `"timeout"` rejects with a `ReplyError` holding its `status` and `response`. `.receive` works as before. A socket made without a schema takes any topic, event and payload, as phoenix.js does.
+A socket takes a schema of its connect params and its routes, the topic patterns of the server's `channel "room:*", RoomChannel` lines, each with its channel's join, events and pushes. `socket.channel` then takes only a routed topic, and every call on the channel is checked against its route's schema. `.receive("ok", ...)` gets the event's result and `.receive("error", ...)` its error. A socket made without a schema takes any topic, event and payload, as phoenix.js does.
 
 ```ts
 type Room = {
@@ -267,8 +267,11 @@ type Routes = { params: { id: string }; channels: { "room:*": Room } }
 
 const socket = new Socket<Routes>("/socket", { params: { id } })
 const channel = socket.channel("room:lobby", { token })
-const { userId } = await channel.join()
-const { id } = await channel.push("new_msg", { body }, { durable: true })
+channel.join().receive("ok", ({ userId }) => {})
+channel
+  .push("new_msg", { body })
+  .receive("ok", ({ id }) => {})
+  .receive("error", ({ reason }) => {})
 channel.on("new_msg", ({ body }) => {})
 ```
 

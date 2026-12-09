@@ -1,16 +1,6 @@
 import type { ReplyStatus } from "./push"
 
-export class ReplyError<Failure = unknown> extends Error {
-  constructor(
-    readonly status: Exclude<ReplyStatus, "ok">,
-    readonly response: Failure,
-  ) {
-    super(`reply ${status}: ${JSON.stringify(response)}`)
-    this.name = "ReplyError"
-  }
-}
-
-export class Reply<Ok = unknown, Failure = unknown> implements PromiseLike<Ok> {
+export class Reply<Ok = unknown, Failure = unknown> {
   private last: { status: ReplyStatus; response: unknown } | null = null
   private readonly hooks: Array<{
     status: ReplyStatus
@@ -29,16 +19,5 @@ export class Reply<Ok = unknown, Failure = unknown> implements PromiseLike<Ok> {
   answer(status: ReplyStatus, response: unknown): void {
     this.last = { status, response }
     for (const hook of this.hooks) if (hook.status === status) hook.callback(response as never)
-  }
-
-  then<A = Ok, B = never>(
-    onOk?: ((value: Ok) => A | PromiseLike<A>) | null,
-    onFail?: ((reason: unknown) => B | PromiseLike<B>) | null,
-  ): Promise<A | B> {
-    return new Promise<Ok>((resolve, reject) => {
-      this.receive("ok", resolve)
-        .receive("error", (response) => reject(new ReplyError<Failure>("error", response)))
-        .receive("timeout", (response) => reject(new ReplyError("timeout", response)))
-    }).then(onOk, onFail)
   }
 }
