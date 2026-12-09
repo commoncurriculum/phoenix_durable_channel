@@ -617,6 +617,8 @@ defmodule TestServer.DurableChannel do
     {:reply, :ok, socket}
   end
 
+  def handle_in("refuse", payload, socket), do: {:reply, {:error, payload}, socket}
+
   def handle_in("publish_event", %{"event" => event}, socket) do
     push_durable(socket, event, %{})
     {:reply, :ok, socket}

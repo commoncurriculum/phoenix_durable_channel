@@ -3,14 +3,14 @@ import type { Actor } from "xstate"
 import { startMachine, tagged } from "./actors"
 import { decodePushState } from "./constants"
 import { pushMachine, type PushState, type ReplyStatus } from "./machines/push"
-import { Reply } from "./reply"
+import { Reply, settle, type Answer } from "./reply"
 
 export type { PushState, ReplyStatus }
 
-export class Push {
+export class Push<Ok = unknown, Failure = unknown> implements Answer<Ok, Failure> {
   readonly status: { state: PushState }
   readonly actor: Actor<typeof pushMachine>
-  private readonly reply = new Reply()
+  private readonly reply = new Reply<Ok, Failure>()
 
   constructor(
     readonly event: string,
@@ -36,8 +36,18 @@ export class Push {
     return this.actor.getSnapshot().context.ref
   }
 
-  receive(status: ReplyStatus, callback: (response: unknown) => void): this {
-    this.reply.receive(status, callback)
+  receive(status: "ok", callback: (response: Ok) => void): this
+  receive(status: "error", callback: (response: Failure) => void): this
+  receive(status: ReplyStatus, callback: (response: unknown) => void): this
+  receive(status: ReplyStatus, callback: (response: never) => void): this {
+    this.reply.receive(status, callback as (response: unknown) => void)
     return this
+  }
+
+  then<A = Ok, B = never>(
+    onOk?: ((value: Ok) => A | PromiseLike<A>) | null,
+    onFail?: ((reason: unknown) => B | PromiseLike<B>) | null,
+  ): Promise<A | B> {
+    return settle(this, onOk, onFail)
   }
 }

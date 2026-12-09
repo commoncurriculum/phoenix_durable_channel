@@ -253,6 +253,23 @@ The calls and their arguments are the same. The behavior differs where phoenix.j
 
 New socket options: `heartbeatTimeoutMs`, `websocketRetryAfterMs`, `offlineAfterMs`, `activity` (an `ActivityTracker` from `@supergrain/activity`), `disconnectAfterInactiveMs`, and `tracing` ([Tracing](#tracing)). `socket.status` and `channel.status` are reactive supergrain objects (`connectionState`, `transport`, `online`; `state`).
 
+A channel takes a schema of its join, its events and its pushes, and every call is checked against it. A join, a push and a durable push can each be awaited: `"ok"` resolves with the answer, and `"error"` or `"timeout"` rejects with a `ReplyError` holding its `status` and `response`. `.receive` works as before. A channel opened without a schema takes any event and payload, as phoenix.js does.
+
+```ts
+type Room = {
+  join: { params: { token: string }; result: { userId: string } }
+  events: {
+    new_msg: { params: { body: string }; result: { id: string }; error: { reason: string } }
+  }
+  pushes: { new_msg: { body: string } }
+}
+
+const channel = socket.channel<Room>("room:lobby", { token })
+const { userId } = await channel.join()
+const { id } = await channel.push("new_msg", { body }, { durable: true })
+channel.on("new_msg", ({ body }) => {})
+```
+
 New channel options, the third argument of `socket.channel`: `durable`, `after` (the number of the last server message the app already has, a whole number of 0 or more, or `socket.channel` throws; without it the channel receives what is appended after its first join) and `readers` (below).
 
 ## Tracing

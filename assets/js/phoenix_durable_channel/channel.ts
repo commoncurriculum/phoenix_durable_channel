@@ -28,6 +28,31 @@ export interface ChannelOptions extends DurableOptions {
   durable?: boolean
 }
 
+export interface ChannelEvent {
+  params: unknown
+  result: unknown
+  error?: unknown
+}
+
+export interface ChannelSchema {
+  join: { params: Params; result: unknown; error?: unknown }
+  events: Record<string, ChannelEvent>
+  pushes: Record<string, unknown>
+}
+
+export type EventName<S extends ChannelSchema> = keyof S["events"] & string
+export type PushName<S extends ChannelSchema> = keyof S["pushes"] & string
+export type Failure<Answerable> = Answerable extends { error: infer Response } ? Response : unknown
+type Optional<P, Rest extends Array<unknown>> = {} extends P
+  ? [payload?: P, ...rest: Partial<Rest>]
+  : [payload: P, ...rest: Partial<Rest>]
+export type JoinArgs<S extends ChannelSchema> = Optional<
+  S["join"]["params"] | (() => S["join"]["params"]),
+  [options: ChannelOptions]
+>
+type Handler<Payload> = (payload: Payload, ref?: string | null, joinRef?: string | null) => void
+type Lifecycle = typeof CHANNEL_EVENTS.close | typeof CHANNEL_EVENTS.error
+
 export type Trigger = (
   event: string,
   payload: unknown,
@@ -66,13 +91,13 @@ const plain = (topic: string, trigger: Trigger): ChannelExtension => ({
 type Binding = {
   event: string
   ref: number
-  callback: (payload: unknown, ref?: string | null, joinRef?: string | null) => void
+  callback: Handler<never>
 }
 
-export class Channel {
+export class Channel<S extends ChannelSchema = ChannelSchema> {
   readonly status: { state: ChannelState }
   readonly actor: Actor<typeof channelMachine>
-  readonly joinPush = new Reply()
+  readonly joinPush = new Reply<S["join"]["result"], Failure<S["join"]>>()
   private readonly extension: ChannelExtension
   private readonly params: () => Params
   private readonly bindings: Array<Binding> = []
@@ -82,7 +107,7 @@ export class Channel {
 
   constructor(
     readonly topic: string,
-    params: Params | (() => Params) = {},
+    params: S["join"]["params"] | (() => S["join"]["params"]) = {},
     readonly socket: ChannelSocket,
     options: ChannelOptions = {},
   ) {
@@ -155,7 +180,7 @@ export class Channel {
     return this.state === "closed"
   }
 
-  join(timeout = this.timeout): Reply {
+  join(timeout = this.timeout): Reply<S["join"]["result"], Failure<S["join"]>> {
     if (this.actor.getSnapshot().status === "done") {
       throw new Error(`tried to join '${this.topic}', which was left or replaced`)
     }
@@ -178,8 +203,15 @@ export class Channel {
     return this.leavePush
   }
 
-  push(event: string, payload?: unknown, timeout?: number): Push
-  push(event: string, payload: unknown, options: { durable: true }): Reply
+  push<E extends EventName<S>>(
+    event: E,
+    ...args: Optional<S["events"][E]["params"], [timeout: number]>
+  ): Push<S["events"][E]["result"], Failure<S["events"][E]>>
+  push<E extends EventName<S>>(
+    event: E,
+    payload: S["events"][E]["params"],
+    options: { durable: true },
+  ): Reply<S["events"][E]["result"], Failure<S["events"][E]>>
   push(
     event: string,
     payload: unknown = {},
@@ -195,13 +227,11 @@ export class Channel {
     return this.enqueue(event, carried, timeoutOrOptions)
   }
 
-  on(event: string, callback: Binding["callback"]): number {
-    const ref = this.bindingRef++
-    this.bindings.push({ event, ref, callback })
-    return ref
+  on<P extends PushName<S>>(event: P, callback: Handler<S["pushes"][P]>): number {
+    return this.bind(event, callback)
   }
 
-  off(event: string, ref?: number): void {
+  off(event: PushName<S> | Lifecycle, ref?: number): void {
     for (const binding of this.bindings.filter(
       (binding) => binding.event === event && (ref === undefined || binding.ref === ref),
     )) {
@@ -210,11 +240,11 @@ export class Channel {
   }
 
   onClose(callback: (reason: unknown) => void): number {
-    return this.on(CHANNEL_EVENTS.close, callback)
+    return this.bind(CHANNEL_EVENTS.close, callback)
   }
 
   onError(callback: (reason: unknown) => void): number {
-    return this.on(CHANNEL_EVENTS.error, callback)
+    return this.bind(CHANNEL_EVENTS.error, callback)
   }
 
   onMessage(
@@ -281,6 +311,12 @@ export class Channel {
     this.extension.reply(ref, status, response)
   }
 
+  private bind<Payload>(event: string, callback: Handler<Payload>): number {
+    const ref = this.bindingRef++
+    this.bindings.push({ event, ref, callback })
+    return ref
+  }
+
   private enqueue(event: string, payload: unknown, timeout: number): Push {
     const push = new Push(event, payload, timeout, (finished) => this.pushes.delete(finished))
     this.pushes.add(push)
@@ -307,7 +343,8 @@ export class Channel {
   ): void {
     const handled = this.onMessage(event, payload, ref, joinRef)
     for (const binding of [...this.bindings])
-      if (binding.event === event) binding.callback(handled, ref, joinRef ?? this.joinRef())
+      if (binding.event === event)
+        binding.callback(handled as never, ref, joinRef ?? this.joinRef())
   }
 
   private send(push: Push): void {
