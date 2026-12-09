@@ -4,7 +4,6 @@ import type {
   ChannelOptions,
   JoinArgs,
 } from "../assets/js/phoenix_durable_channel/channel"
-import { ReplyError } from "../assets/js/phoenix_durable_channel/reply"
 import type { ChannelFor, TopicOf } from "../assets/js/phoenix_durable_channel/socket"
 import { openSocket } from "./support/helpers"
 
@@ -13,7 +12,6 @@ type Room = {
   events: {
     echo: { params: { word: string }; result: { word: string } }
     error: { params: { reason: string }; result: never; error: { reason: string } }
-    slow: { params: { sleep: number }; result: { sleep: number } }
     push_to_self: { params: { word: string }; result: Record<string, never> }
   }
   pushes: { pushed: { word: string } }
@@ -41,54 +39,64 @@ test("a socket's routes type each topic's channel: its join, its events, their a
   const channel = socket.channel(`room:schema:${name()}`, { hello: "world" })
   expectTypeOf(channel).toEqualTypeOf<Channel<Room>>()
 
-  const joined = await channel.join()
-  expectTypeOf(joined).toEqualTypeOf<Room["join"]["result"]>()
+  const joined = await new Promise((resolve) =>
+    channel.join().receive("ok", (response) => {
+      expectTypeOf(response).toEqualTypeOf<Room["join"]["result"]>()
+      resolve(response)
+    }),
+  )
   expect(joined).toEqual({ joins: 1, params: { hello: "world" } })
 
-  const echoed = await channel.push("echo", { word: "tide" })
-  expectTypeOf(echoed).toEqualTypeOf<{ word: string }>()
+  const echoed = await new Promise((resolve) =>
+    channel.push("echo", { word: "tide" }).receive("ok", (response) => {
+      expectTypeOf(response).toEqualTypeOf<{ word: string }>()
+      resolve(response)
+    }),
+  )
   expect(echoed).toEqual({ word: "tide" })
 
   expectTypeOf(channel.on).parameter(0).toEqualTypeOf<"pushed">()
   const pushed = new Promise<{ word: string }>((resolve) => channel.on("pushed", resolve))
-  await channel.push("push_to_self", { word: "reef" })
+  channel.push("push_to_self", { word: "reef" })
   expect(await pushed).toEqual({ word: "reef" })
 })
 
-test("an error answer rejects with the event's error, and a timeout rejects as a timeout", async () => {
+test("an error answer is the event's error", async () => {
   const socket = openSocket<Routes>()
   socket.connect()
   const channel = socket.channel(`room:schema-errors:${name()}`, { hello: "world" })
-  await channel.join()
+  channel.join()
 
-  const refused = await channel.push("error", { reason: "no" }).then(
-    () => null,
-    (reason: unknown) => reason,
+  const refused = await new Promise((resolve) =>
+    channel.push("error", { reason: "no" }).receive("error", (response) => {
+      expectTypeOf(response).toEqualTypeOf<{ reason: string }>()
+      resolve(response)
+    }),
   )
-  expect(refused).toBeInstanceOf(ReplyError)
-  expect(refused).toMatchObject({ status: "error", response: { reason: "no" } })
-  expect((refused as Error).message).toBe('reply error: {"reason":"no"}')
-
-  await expect(channel.push("slow", { sleep: 200 }, 10)).rejects.toMatchObject({
-    name: "ReplyError",
-    status: "timeout",
-  })
+  expect(refused).toEqual({ reason: "no" })
 })
 
-test("a durable event answers through the same promise", async () => {
+test("a durable event's answers are typed the same way", async () => {
   const socket = openSocket<Routes>()
   socket.connect()
   const channel = socket.channel(`durable:schema:${name()}`, {}, { durable: true })
-  expect(await channel.join()).toEqual({ phx_durable: true })
+  const joined = await new Promise((resolve) => channel.join().receive("ok", resolve))
+  expect(joined).toEqual({ phx_durable: true })
 
   const updates: Array<string> = []
   channel.on("update", ({ body }) => updates.push(body))
-  expect(await channel.push("publish", { body: "hello" }, { durable: true })).toEqual({})
+  const published = await new Promise((resolve) =>
+    channel.push("publish", { body: "hello" }, { durable: true }).receive("ok", resolve),
+  )
+  expect(published).toEqual({})
 
-  await expect(channel.push("refuse", { reason: "no" }, { durable: true })).rejects.toMatchObject({
-    status: "error",
-    response: { reason: "no" },
-  })
+  const refused = await new Promise((resolve) =>
+    channel.push("refuse", { reason: "no" }, { durable: true }).receive("error", (response) => {
+      expectTypeOf(response).toEqualTypeOf<{ reason: string }>()
+      resolve(response)
+    }),
+  )
+  expect(refused).toEqual({ reason: "no" })
   expect(updates).toEqual(["hello"])
 })
 

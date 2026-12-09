@@ -7,9 +7,10 @@ import { Reply } from "./reply"
 
 export type { PushState, ReplyStatus }
 
-export class Push<Ok = unknown, Failure = unknown> extends Reply<Ok, Failure> {
+export class Push<Ok = unknown, Failure = unknown> {
   readonly status: { state: PushState }
   readonly actor: Actor<typeof pushMachine>
+  private readonly reply = new Reply<Ok, Failure>()
 
   constructor(
     readonly event: string,
@@ -17,7 +18,6 @@ export class Push<Ok = unknown, Failure = unknown> extends Reply<Ok, Failure> {
     timeout: number,
     onFinish: (push: Push) => void,
   ) {
-    super()
     this.status = createReactive<{ state: PushState }>({ state: "buffered" })
     this.actor = startMachine(
       pushMachine,
@@ -27,12 +27,20 @@ export class Push<Ok = unknown, Failure = unknown> extends Reply<Ok, Failure> {
       },
       ({ status, response }) => {
         onFinish(this)
-        this.answer(status, response)
+        this.reply.answer(status, response)
       },
     )
   }
 
   get ref(): string | null {
     return this.actor.getSnapshot().context.ref
+  }
+
+  receive(status: "ok", callback: (response: Ok) => void): this
+  receive(status: "error", callback: (response: Failure) => void): this
+  receive(status: ReplyStatus, callback: (response: unknown) => void): this
+  receive(status: ReplyStatus, callback: (response: never) => void): this {
+    this.reply.receive(status, callback as (response: unknown) => void)
+    return this
   }
 }
