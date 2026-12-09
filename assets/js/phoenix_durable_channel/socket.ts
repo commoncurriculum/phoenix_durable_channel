@@ -9,7 +9,7 @@ import {
   type CloseDetails,
   type TransportConstructor,
 } from "./actors"
-import { Channel, type ChannelOptions } from "./channel"
+import { Channel, type ChannelOptions, type ChannelSchema, type JoinArgs } from "./channel"
 import {
   AUTH_TOKEN_PREFIX,
   CHANNEL_EVENTS,
@@ -237,6 +237,7 @@ export class Socket {
     return true
   }
 
+  channel<S extends ChannelSchema = ChannelSchema>(topic: string, ...args: JoinArgs<S>): Channel<S>
   channel(
     topic: string,
     params: Params | (() => Params) = {},
