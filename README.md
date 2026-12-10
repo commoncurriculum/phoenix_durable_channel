@@ -124,7 +124,7 @@ children = [
 ]
 ```
 
-Its indexes are unique on `{topic, number}`: two nodes appending at once take the same next number, and the index refuses the second, which takes the one after.
+The store keeps each payload as JSON text, so the bytes it keeps are the bytes `max_payload_bytes/0` counts; a BSON document of the same payload can be several times larger. Its indexes are unique on `{topic, number}`: two nodes appending at once take the same next number, and the index refuses the second, which takes the one after.
 
 If your app already reaches MongoDB through an Ecto repo on `Mongo.Ecto` (`mongodb_ecto`), give the repo in place of `url`, and start the repo before the store. The store then uses the repo's MongoDB connection pool, though not the repo's default options or its Ecto telemetry:
 

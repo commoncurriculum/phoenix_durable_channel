@@ -134,19 +134,29 @@ if Code.ensure_loaded?(S2) do
 
     @impl PhoenixDurableChannel.Stream
     def read(topic, number, limit) do
-      records = records(topic, number, number + limit)
+      case S2.read(__MODULE__, topic, seq_num: number, count: limit, clamp: true) do
+        {:ok, %S2.V1.ReadBatch{records: []}} ->
+          []
 
-      messages =
-        for %{headers: []} = record <- records do
-          %{"event" => event, "payload" => payload} = Jason.decode!(record.body)
-          {record.seq_num + 1, event, payload}
-        end
+        {:ok, %S2.V1.ReadBatch{records: records}} ->
+          messages =
+            for %{headers: []} = record <- records do
+              %{"event" => event, "payload" => payload} = Jason.decode!(record.body)
+              {record.seq_num + 1, event, payload}
+            end
 
-      missing = limit - length(messages)
+          missing = limit - length(messages)
 
-      if missing > 0 and length(records) == limit,
-        do: messages ++ read(topic, number + limit, missing),
-        else: messages
+          if missing > 0,
+            do: messages ++ read(topic, List.last(records).seq_num + 1, missing),
+            else: messages
+
+        {:error, %S2.Error{status: 416}} ->
+          []
+
+        {:error, error} ->
+          raise "S2 refused a read of #{topic}: #{inspect(error)}"
+      end
     end
 
     defp records(stream, from, before) do
@@ -158,9 +168,6 @@ if Code.ensure_loaded?(S2) do
           next = List.last(records).seq_num + 1
           read = Enum.filter(records, fn record -> record.seq_num < before end)
           if next < before, do: read ++ records(stream, next, before), else: read
-
-        {:error, %S2.Error{status: 416}} ->
-          []
 
         {:error, error} ->
           raise "S2 refused a read of #{stream}: #{inspect(error)}"

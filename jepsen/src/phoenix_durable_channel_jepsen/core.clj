@@ -108,7 +108,7 @@
 (defmethod read-stream "mongo" [_test client]
   (->> (docker! "exec" (container-name "mongo") "mongosh" "--quiet" "jepsen" "--eval"
                 (str "db.messages.find({topic: '" (topic client) "', event: 'added'}).sort({number: 1})"
-                     ".forEach(m => print(m.payload.value + '|' + m.payload.position))"))
+                     ".forEach(m => { const p = JSON.parse(m.payload); print(p.value + '|' + p.position) })"))
        str/split-lines
        (remove str/blank?)
        (mapv #(mapv parse-long (str/split % #"\|")))))

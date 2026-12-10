@@ -82,7 +82,7 @@ if Code.ensure_loaded?(Mongo) do
         topic: topic,
         number: number,
         event: event,
-        payload: payload,
+        payload: Jason.encode!(payload),
         received: received
       }
 
@@ -102,7 +102,7 @@ if Code.ensure_loaded?(Mongo) do
         limit: limit
       )
       |> Enum.map(fn document ->
-        {document["number"], document["event"], document["payload"]}
+        {document["number"], document["event"], Jason.decode!(document["payload"])}
       end)
     end
 
