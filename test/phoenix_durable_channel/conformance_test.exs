@@ -9,7 +9,7 @@ defmodule PhoenixDurableChannel.ConformanceTest do
 
   alias Phoenix.Socket.{Message, Reply}
 
-  property "a durable push's handler return behaves as it does on a plain channel, answered in the stream" do
+  property "a numbered push's handler return behaves as on a plain channel, but is always answered" do
     Process.flag(:trap_exit, true)
 
     check all(
@@ -20,14 +20,7 @@ defmodule PhoenixDurableChannel.ConformanceTest do
       plain = observe(plain_join(), {:return, result})
       durable = observe(durable_join(), {:durable, 1, {:return, result}})
 
-      assert durable.process == plain.process
-      assert durable.timed_out == plain.timed_out
-      assert durable.answer == (plain.reply || {:ok, %{}})
-
-      case shape do
-        {:stop, _arity} -> assert durable.reply == (plain.reply || {:ok, %{}})
-        _other -> assert durable.reply == nil
-      end
+      assert durable == %{plain | reply: plain.reply || {:ok, %{}}}
     end
   end
 
@@ -85,14 +78,7 @@ defmodule PhoenixDurableChannel.ConformanceTest do
           %Reply{ref: ^ref, status: status, payload: response} -> {status, response}
           _other -> nil
         end),
-      answer:
-        Enum.find_value(messages, fn
-          %Message{event: "phx_reply", payload: {:durable, _, _, %{number: 1} = answer}} ->
-            {answer.status, answer.response}
-
-          _other ->
-            nil
-        end)
+      pushed: for(%Message{} = message <- messages, do: message.event)
     }
   end
 

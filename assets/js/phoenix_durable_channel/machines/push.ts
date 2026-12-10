@@ -5,23 +5,47 @@ export type ReplyStatus = "ok" | "error" | "timeout"
 export type PushState = "buffered" | "sent" | ReplyStatus
 
 type PushEvent =
-  | { type: "SEND"; ref: string }
+  | { type: "SEND"; ref: string; durable: boolean }
   | { type: "REPLY"; status: string; response: unknown }
   | { type: "CONNECTION_LOST" }
   | { type: "CHANNEL_CLOSED" }
 
 export type PushEmitted = { type: "finished"; status: ReplyStatus; response: unknown }
 
+const keepResponse = {
+  type: "keepResponse",
+  params: ({ event }: { event: Extract<PushEvent, { type: "REPLY" }> }) => event.response,
+} as const
+
+const sent = {
+  type: "sent",
+  params: ({ event }: { event: Extract<PushEvent, { type: "SEND" }> }) => ({
+    ref: event.ref,
+    durable: event.durable,
+  }),
+} as const
+
 export const pushMachine = setup({
   types: {
-    context: {} as Data<{ timeout: number; ref: string | null; response: unknown }>,
-    input: {} as { timeout: number },
+    context: {} as Data<{
+      timeout: number
+      durable: boolean
+      ref: string | null
+      response: unknown
+    }>,
+    input: {} as { timeout: number; durable: boolean },
     events: {} as PushEvent,
     emitted: {} as PushEmitted,
     tags: {} as PushState,
   },
   actors: { sleep },
+  guards: {
+    isDurable: ({ context }) => context.durable,
+    isOk: ({ event }) => event.type === "REPLY" && event.status === "ok",
+  },
   actions: {
+    keepResponse: assign((_, response: unknown) => ({ response })),
+    sent: assign((_, params: { ref: string; durable: boolean }) => params),
     finish: emit(({ context }, status: ReplyStatus) => ({
       type: "finished" as const,
       status,
@@ -32,51 +56,38 @@ export const pushMachine = setup({
   id: "push",
   context: ({ input }) => ({
     timeout: input.timeout,
+    durable: input.durable,
     ref: null,
     response: undefined,
   }),
-  initial: "pending",
+  initial: "buffered",
+  on: { CHANNEL_CLOSED: ".timeout" },
   states: {
-    pending: {
-      initial: "buffered",
-      on: { CHANNEL_CLOSED: "timeout" },
-      states: {
-        buffered: {
-          tags: "buffered",
-          invoke: {
-            src: "sleep",
-            input: ({ context }) => ({ ms: context.timeout }),
-            onDone: "#push.timeout",
-          },
-          on: {
-            SEND: {
-              target: "sent",
-              actions: assign({ ref: ({ event }) => event.ref }),
-            },
-          },
-        },
-        sent: {
-          tags: "sent",
-          invoke: {
-            src: "sleep",
-            input: ({ context }) => ({ ms: context.timeout }),
-            onDone: "#push.timeout",
-          },
-          on: {
-            REPLY: [
-              {
-                guard: ({ event }) => event.status === "ok",
-                target: "#push.ok",
-                actions: assign({ response: ({ event }) => event.response }),
-              },
-              {
-                target: "#push.error",
-                actions: assign({ response: ({ event }) => event.response }),
-              },
-            ],
-            CONNECTION_LOST: "#push.timeout",
-          },
-        },
+    buffered: {
+      tags: "buffered",
+      entry: assign({ ref: null }),
+      invoke: {
+        src: "sleep",
+        input: ({ context }) => ({ ms: context.durable ? null : context.timeout }),
+        onDone: "timeout",
+      },
+      on: {
+        SEND: { target: "sent", actions: sent },
+      },
+    },
+    sent: {
+      tags: "sent",
+      invoke: {
+        src: "sleep",
+        input: ({ context }) => ({ ms: context.durable ? null : context.timeout }),
+        onDone: "timeout",
+      },
+      on: {
+        REPLY: [
+          { guard: "isOk", target: "ok", actions: keepResponse },
+          { target: "error", actions: keepResponse },
+        ],
+        CONNECTION_LOST: [{ guard: "isDurable", target: "buffered" }, { target: "timeout" }],
       },
     },
     ok: { type: "final", tags: "ok", entry: { type: "finish", params: "ok" } },

@@ -23,7 +23,7 @@ test("joins, pushes and receives over a real Phoenix server", async () => {
 
   expect(await answer(joinPush)).toEqual({
     status: "ok",
-    response: { joins: 1, params: { hello: "world" } },
+    response: { joins: 1, params: { hello: "world", phx_durable: true } },
   })
   expect(opened).toEqual(["open"])
   expect(socket.status.connectionState).toBe("open")
@@ -43,7 +43,7 @@ test("joins, pushes and receives over a real Phoenix server", async () => {
   const late: Array<unknown> = []
   early.receive("ok", (response) => late.push(response)).receive("error", () => late.push("never"))
   joinPush.receive("ok", (response) => late.push(response))
-  expect(late).toEqual([{ early: true }, { joins: 1, params: { hello: "world" } }])
+  expect(late).toEqual([{ early: true }, { joins: 1, params: { hello: "world", phx_durable: true } }])
 
   expect(await answer(channel.push("echo", { a: 1 }))).toEqual({
     status: "ok",

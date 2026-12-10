@@ -1,32 +1,21 @@
-import { expect, inject, onTestFinished } from "vitest"
-import type { Channel } from "../../assets/js/phoenix_durable_channel/channel"
+import { inject, onTestFinished } from "vitest"
+import type { Channel, ChannelSchema } from "../../assets/js/phoenix_durable_channel/channel"
 import type { Push, ReplyStatus } from "../../assets/js/phoenix_durable_channel/push"
 import type { Reply } from "../../assets/js/phoenix_durable_channel/reply"
-import { Socket, type SocketOptions } from "../../assets/js/phoenix_durable_channel/socket"
+import {
+  Socket,
+  type SocketArgs,
+  type SocketSchema,
+} from "../../assets/js/phoenix_durable_channel/socket"
 
 export const phoenixUrl = inject("phoenixUrl")
 
-export function openSocket(path = "/socket", options: SocketOptions = {}): Socket {
-  const test = expect.getState().currentTestName ?? ""
-  const traces = new Map<string, Array<unknown>>()
-  const socket = new Socket(`${phoenixUrl}${path}`, {
-    logger: (kind, message, data) => {
-      if (kind !== "durable") return
-      const topic = message.slice(0, message.lastIndexOf(" "))
-      traces.set(topic, [...(traces.get(topic) ?? []), data])
-    },
-    ...options,
-  })
+export function openSocket<R extends SocketSchema = SocketSchema>(
+  path = "/socket",
+  ...args: SocketArgs<R>
+): Socket<R> {
+  const socket = new Socket<R>(`${phoenixUrl}${path}`, ...args)
   onTestFinished(async () => {
-    await Promise.all(
-      [...traces].map(([topic, client]) =>
-        fetch(`${phoenixUrl.replace("ws", "http")}/traces`, {
-          method: "POST",
-          mode: "no-cors",
-          body: JSON.stringify({ test, topic, client }),
-        }),
-      ),
-    )
     await Promise.all(socket.channels.map((channel) => answer(channel.leave(500))))
     await new Promise<void>((resolve) => socket.disconnect(resolve))
   })
@@ -41,17 +30,23 @@ export async function waitFor(condition: () => boolean, timeout = 5000): Promise
   }
 }
 
-export function answer(push: Push | Reply): Promise<{ status: ReplyStatus; response: unknown }> {
+export function answer<Ok, Failure>(
+  push: Push<Ok, Failure> | Reply<Ok, Failure>,
+): Promise<{ status: ReplyStatus; response: Ok | Failure | undefined }> {
   return new Promise((resolve) => {
-    for (const status of ["ok", "error", "timeout"] as const)
-      push.receive(status, (response) => resolve({ status, response }))
+    push
+      .receive("ok", (response) => resolve({ status: "ok", response }))
+      .receive("error", (response) => resolve({ status: "error", response }))
+      .receive("timeout", (response) => resolve({ status: "timeout", response }))
   })
 }
 
-export async function join(channel: Channel): Promise<unknown> {
+export async function join<S extends ChannelSchema>(
+  channel: Channel<S>,
+): Promise<S["join"]["result"]> {
   const { status, response } = await answer(channel.join())
   if (status !== "ok") throw new Error(`join ${status}: ${JSON.stringify(response)}`)
-  return response
+  return response as S["join"]["result"]
 }
 
 export function nextEvent(channel: Channel, event: string): Promise<unknown> {
@@ -65,4 +60,16 @@ export function nextEvent(channel: Channel, event: string): Promise<unknown> {
 
 export function topic(name: string): string {
   return `room:${name}:${Math.random().toString(36).slice(2)}`
+}
+
+export const fast = { rejoinAfterMs: () => 10, reconnectAfterMs: () => 10 }
+
+export function durableTopic(name: string): string {
+  return `durable:${name}:${Math.random().toString(36).slice(2)}`
+}
+
+export function updates(channel: Channel): Array<string> {
+  const bodies: Array<string> = []
+  channel.on("update", (payload) => bodies.push((payload as { body: string }).body))
+  return bodies
 }

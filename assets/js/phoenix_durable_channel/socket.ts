@@ -9,7 +9,13 @@ import {
   type CloseDetails,
   type TransportConstructor,
 } from "./actors"
-import { Channel, type ChannelOptions } from "./channel"
+import {
+  Channel,
+  type ChannelHandle,
+  type ChannelOptions,
+  type ChannelSchema,
+  type JoinArgs,
+} from "./channel"
 import {
   AUTH_TOKEN_PREFIX,
   CHANNEL_EVENTS,
@@ -32,7 +38,31 @@ import { appendParams, type Params } from "./url"
 
 export type { ConnectionState }
 
-export interface SocketOptions {
+export interface SocketSchema {
+  params: Params
+  channels: Record<string, ChannelSchema>
+}
+
+type Topic<Pattern extends string> = Pattern extends `${infer Head}*${infer Tail}`
+  ? `${Head}${string}${Topic<Tail>}`
+  : Pattern
+type Patterns<R extends SocketSchema> = keyof R["channels"] & string
+export type TopicOf<R extends SocketSchema> = { [P in Patterns<R>]: Topic<P> }[Patterns<R>]
+type Matches<R extends SocketSchema, T extends string> = {
+  [P in Patterns<R>]: T extends Topic<P> ? P : never
+}[Patterns<R>]
+type MostSpecific<P extends string, All extends string = P> = P extends string
+  ? {
+      [Q in All]: Topic<Q> extends Topic<P> ? (Topic<P> extends Topic<Q> ? never : Q) : never
+    }[All] extends never
+    ? P
+    : never
+  : never
+export type ChannelFor<R extends SocketSchema, T extends string> = T extends string
+  ? R["channels"][MostSpecific<Matches<R, T>>]
+  : never
+
+type BaseSocketOptions = {
   transport?: TransportConstructor
   longPollFallbackMs?: number
   timeout?: number
@@ -44,7 +74,6 @@ export interface SocketOptions {
   debug?: boolean
   sessionStorage?: Storage
   longpollerTimeout?: number
-  params?: Params | (() => Params)
   authToken?: string | (() => string)
   binaryType?: BinaryType
   vsn?: string
@@ -56,6 +85,16 @@ export interface SocketOptions {
   decode?: (raw: EncodedMessage, callback: (message: Message) => void) => void
   tracing?: TracingOptions
 }
+
+type SocketParams<P extends Params> = {} extends P
+  ? { params?: P | (() => P) }
+  : { params: P | (() => P) }
+
+export type SocketOptions<P extends Params = Params> = BaseSocketOptions & SocketParams<P>
+
+export type SocketArgs<R extends SocketSchema> = {} extends R["params"]
+  ? [options?: SocketOptions<R["params"]>]
+  : [options: SocketOptions<R["params"]>]
 
 type ErrorCallback = (
   error: unknown,
@@ -71,7 +110,7 @@ type StateChangeCallback =
 
 const jitter = (ms: number) => ms + Math.floor(ms * 0.2 * Math.random())
 
-export class Socket {
+export class Socket<R extends SocketSchema = SocketSchema> {
   readonly status: {
     connectionState: ConnectionState
     transport: TransportKind
@@ -98,35 +137,34 @@ export class Socket {
   private stateChangeCallbacks: Array<StateChangeCallback & { ref: string }> = []
   private disconnectCallbacks: Array<() => void> = []
 
-  constructor(endPoint: string, options: SocketOptions = {}) {
+  constructor(endPoint: string, ...[options]: SocketArgs<R>) {
+    const config: SocketOptions = options ?? {}
     this.endPoint = `${endPoint}/${TRANSPORTS.websocket}`
-    this.timeout = options.timeout ?? DEFAULT_TIMEOUT
-    this.vsn = options.vsn ?? DEFAULT_VSN
-    this.longpollerTimeout = options.longpollerTimeout ?? 20_000
+    this.timeout = config.timeout ?? DEFAULT_TIMEOUT
+    this.vsn = config.vsn ?? DEFAULT_VSN
+    this.longpollerTimeout = config.longpollerTimeout ?? 20_000
     this.logger =
-      options.logger ??
-      (options.debug
-        ? (kind, message, data) => console.log(`${kind}: ${message}`, data)
-        : undefined)
-    this.heartbeatIntervalMs = options.heartbeatIntervalMs ?? 30_000
-    const json = options.transport === LongPoll
+      config.logger ??
+      (config.debug ? (kind, message, data) => console.log(`${kind}: ${message}`, data) : undefined)
+    this.heartbeatIntervalMs = config.heartbeatIntervalMs ?? 30_000
+    const json = config.transport === LongPoll
     this.encode =
-      (json ? undefined : options.encode) ??
+      (json ? undefined : config.encode) ??
       ((message, callback) => Serializer.encode(message, callback))
     this.decode =
-      (json ? undefined : options.decode) ?? ((raw, callback) => Serializer.decode(raw, callback))
-    this.tracing = createTracing(options.tracing)
-    const params = options.params ?? {}
+      (json ? undefined : config.decode) ?? ((raw, callback) => Serializer.decode(raw, callback))
+    this.tracing = createTracing(config.tracing)
+    const params: Params | (() => Params) = config.params ?? {}
     this.params = typeof params === "function" ? params : () => params
-    const authToken = options.authToken
+    const authToken = config.authToken
     this.authToken =
       authToken === undefined ? null : typeof authToken === "function" ? authToken : () => authToken
-    this.binaryType = options.binaryType ?? "arraybuffer"
+    this.binaryType = config.binaryType ?? "arraybuffer"
     this.reconnectAfterMs =
-      options.reconnectAfterMs ?? ((tries) => jitter(Math.min(10 * 2 ** (tries - 1), 5000)))
+      config.reconnectAfterMs ?? ((tries) => jitter(Math.min(10 * 2 ** (tries - 1), 5000)))
     this.rejoinAfterMs =
-      options.rejoinAfterMs ?? ((tries) => jitter(Math.min(1000 * 2 ** (tries - 1), 10_000)))
-    this.webSocket = options.transport ?? WebSocket
+      config.rejoinAfterMs ?? ((tries) => jitter(Math.min(1000 * 2 ** (tries - 1), 10_000)))
+    this.webSocket = config.transport ?? WebSocket
     const kind: TransportKind = this.webSocket === LongPoll ? "longpoll" : "websocket"
 
     this.status = createReactive<Socket["status"]>({
@@ -134,7 +172,7 @@ export class Socket {
       transport: kind,
       online: true,
     })
-    const activity = options.activity ?? null
+    const activity = config.activity ?? null
     this.actor = startMachine(
       socketMachine.provide({
         actors: {
@@ -164,12 +202,12 @@ export class Socket {
       {
         transport: kind,
         timing: {
-          longPollFallbackMs: options.longPollFallbackMs ?? null,
+          longPollFallbackMs: config.longPollFallbackMs ?? null,
           heartbeatIntervalMs: this.heartbeatIntervalMs,
-          heartbeatTimeoutMs: options.heartbeatTimeoutMs ?? 10_000,
-          websocketRetryAfterMs: options.websocketRetryAfterMs ?? 10 * 60_000,
-          offlineAfterMs: options.offlineAfterMs ?? 25_000,
-          disconnectAfterInactiveMs: options.disconnectAfterInactiveMs ?? null,
+          heartbeatTimeoutMs: config.heartbeatTimeoutMs ?? 10_000,
+          websocketRetryAfterMs: config.websocketRetryAfterMs ?? 10 * 60_000,
+          offlineAfterMs: config.offlineAfterMs ?? 25_000,
+          disconnectAfterInactiveMs: config.disconnectAfterInactiveMs ?? null,
           closeTimeoutMs: 1500,
         },
       },
@@ -237,6 +275,10 @@ export class Socket {
     return true
   }
 
+  channel<T extends TopicOf<R>>(
+    topic: T,
+    ...args: JoinArgs<ChannelFor<R, T>>
+  ): Channel<ChannelFor<R, T>>
   channel(
     topic: string,
     params: Params | (() => Params) = {},
@@ -249,7 +291,7 @@ export class Socket {
     return channel
   }
 
-  remove(channel: Channel): void {
+  remove(channel: ChannelHandle): void {
     this.channels = this.channels.filter((existing) => existing !== channel)
   }
 

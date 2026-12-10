@@ -41,7 +41,6 @@ export const CHANNEL_EVENTS = {
   join: "phx_join",
   reply: "phx_reply",
   leave: "phx_leave",
-  sync: "phx_sync",
   read: "phx_read",
   reader: "phx_reader",
   skipped: "phx_skipped",

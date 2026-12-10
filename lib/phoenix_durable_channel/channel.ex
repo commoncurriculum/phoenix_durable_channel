@@ -5,7 +5,7 @@ defmodule PhoenixDurableChannel.Channel do
 
   @replace_timeout 5_000
   @page 500
-  @protocol ["phx_sync", "phx_read", "phx_reader"]
+  @protocol ["phx_read", "phx_reader"]
   @invalid {:error, %{reason: "invalid"}}
 
   defmacro __using__(options) do
@@ -54,7 +54,7 @@ defmodule PhoenixDurableChannel.Channel do
       defoverridable unquote(overridable)
 
       def join(topic, params, socket),
-        do: PhoenixDurableChannel.Channel.join(params, fn -> super(topic, params, socket) end)
+        do: PhoenixDurableChannel.Channel.join(params, &super(topic, &1, socket))
 
       def handle_in(event, payload, socket),
         do:
@@ -78,47 +78,107 @@ defmodule PhoenixDurableChannel.Channel do
   end
 
   @doc false
-  def handle_in(channel, event, _payload, _socket, nil) when event not in @protocol,
-    do: raise(UndefinedFunctionError, module: channel, function: :handle_in, arity: 3)
+  def handle_in(
+        channel,
+        "phx_read",
+        %{"after" => last},
+        %{assigns: %{phx_durable: true}} = socket,
+        _app
+      )
+      when is_integer(last) and last >= 0,
+      do: read(channel.durable_stream(socket), last, socket)
 
-  def handle_in(channel, event, payload, %{assigns: %{phx_durable: true}} = socket, app),
-    do: durable_in(channel.durable_stream(socket), event, payload, socket, app)
+  def handle_in(channel, "phx_reader", _payload, %{assigns: %{phx_durable: true}} = socket, _app),
+    do: {:reply, {:ok, issued_reader(channel.durable_stream(socket), socket)}, socket}
 
-  def handle_in(_channel, event, payload, socket, app), do: plain_in(event, payload, socket, app)
+  def handle_in(
+        channel,
+        event,
+        {:durable, number, payload},
+        %{assigns: %{phx_durable: true}} = socket,
+        app
+      )
+      when is_integer(number) and number > 0 do
+    if number == socket.assigns.phx_next do
+      case run(channel, app, event, payload, socket) do
+        {:retry, reason, socket} ->
+          numbered(socket, number, socket.assigns.phx_next, :retry, not_taken(reason, socket))
 
-  defp durable_in(stream, "phx_sync", _payload, socket, _app), do: sync(stream, socket)
+        answered ->
+          numbered(socket, number, number + 1, :ran, took(answered))
+      end
+    else
+      numbered(
+        socket,
+        number,
+        socket.assigns.phx_next,
+        :out_of_order,
+        not_taken("out_of_order", socket)
+      )
+    end
+  end
 
-  defp durable_in(stream, "phx_read", %{"after" => last}, socket, _app)
-       when is_integer(last) and last >= 0,
-       do: read(stream, last, socket)
-
-  defp durable_in(stream, "phx_reader", _payload, socket, _app),
-    do: {:reply, {:ok, issued_reader(stream, socket)}, socket}
-
-  defp durable_in(stream, event, {:durable, number, payload}, socket, app)
-       when is_integer(number) and number > 0,
-       do: handle_durable(stream, number, socket, &app.(event, payload, &1))
-
-  defp durable_in(_stream, event, payload, socket, app), do: plain_in(event, payload, socket, app)
-
-  defp plain_in(event, _payload, socket, _app) when event in @protocol,
+  def handle_in(_channel, event, _payload, socket, _app) when event in @protocol,
     do: {:reply, @invalid, socket}
 
-  defp plain_in(_event, {:durable, _number, _payload}, socket, _app),
+  def handle_in(_channel, _event, {:durable, _number, _payload}, socket, _app),
     do: {:reply, @invalid, socket}
 
-  defp plain_in(event, payload, socket, app) do
+  def handle_in(channel, _event, _payload, _socket, nil), do: missing_handle_in(channel)
+
+  def handle_in(_channel, event, payload, socket, app) do
     case app.(event, payload, socket) do
       {:retry, reason, socket} -> not_taken(reason, socket)
       answered -> answered
     end
   end
 
+  defp missing_handle_in(channel),
+    do: raise(UndefinedFunctionError, module: channel, function: :handle_in, arity: 3)
+
+  defp run(channel, nil, _event, _payload, _socket), do: missing_handle_in(channel)
+
+  defp run(_channel, app, event, payload, socket) do
+    app.(event, payload, socket)
+  catch
+    kind, reason ->
+      Logger.error(Exception.format(kind, reason, __STACKTRACE__))
+      {:reply, {:error, %{reason: "crashed"}}, socket}
+  end
+
+  defp took({:reply, reply, socket}), do: {:reply, reply, next(socket)}
+  defp took({:noreply, socket}), do: {:reply, :ok, next(socket)}
+  defp took({:noreply, socket, timeout}), do: {:noreply, ok(socket), timeout}
+  defp took({:stop, reason, socket}), do: {:stop, reason, :ok, next(socket)}
+  defp took({:stop, reason, reply, socket}), do: {:stop, reason, reply, next(socket)}
+
+  defp ok(socket) do
+    Phoenix.Channel.reply(Phoenix.Channel.socket_ref(socket), :ok)
+    next(socket)
+  end
+
+  defp next(socket), do: Socket.assign(socket, :phx_next, socket.assigns.phx_next + 1)
+
+  defp not_taken(reason, socket), do: {:reply, {:error, %{phx_not_taken: reason}}, socket}
+
+  defp numbered(socket, number, next, outcome, answered) do
+    emit(:push, socket, %{number: number, next: next, outcome: outcome})
+    answered
+  end
+
   @doc false
   def handle_info(_channel, :phx_replaced, socket, _app), do: replaced(socket)
 
-  def handle_info(channel, {:phx_durable_joined, token_held}, socket, _app),
-    do: joined(channel, socket, token_held)
+  def handle_info(
+        channel,
+        {:phx_durable_joined, token_held},
+        %{assigns: %{phx_durable: true}} = socket,
+        _app
+      ),
+      do: joined(channel, socket, token_held)
+
+  def handle_info(_channel, {:phx_durable_joined, _token_held}, socket, _app),
+    do: {:noreply, socket}
 
   def handle_info(_channel, message, socket, app), do: app.(message, socket)
 
@@ -126,24 +186,31 @@ defmodule PhoenixDurableChannel.Channel do
   def join(%{"phx_durable" => true} = params, join) do
     send(self(), {:phx_durable_joined, Map.get(params, "phx_token_held") == true})
 
-    case join.() do
+    case join.(Map.drop(params, ["phx_durable", "phx_token_held"])) do
       {:ok, socket} -> durable_join(%{}, socket)
       {:ok, reply, socket} when is_map(reply) -> durable_join(reply, socket)
       result -> result
     end
   end
 
-  def join(_params, join), do: join.()
+  def join(params, join), do: join.(params)
 
   defp durable_join(reply, socket) do
     emit(:join, socket)
-    {:ok, Map.put(reply, :phx_durable, true), Socket.assign(socket, :phx_durable, true)}
+
+    {:ok, Map.put(reply, :phx_durable, true),
+     Socket.assign(socket, phx_durable: true, phx_next: 1)}
   end
 
-  defp issued_reader(stream, socket) do
-    if Code.ensure_loaded?(stream) and function_exported?(stream, :read_token, 1),
-      do: Map.put(stream.reader(socket), :token, stream.read_token(socket)),
-      else: stream.reader(socket)
+  defp exports?(module, function, arity),
+    do: Code.ensure_loaded?(module) and function_exported?(module, function, arity)
+
+  defp issued_reader(stream, socket, token_held \\ false) do
+    reader = stream.reader(socket)
+
+    if not token_held and exports?(stream, :read_token, 1),
+      do: Map.put(reader, :token, stream.read_token(socket)),
+      else: reader
   end
 
   defp joined(channel, socket, token_held) do
@@ -152,11 +219,14 @@ defmodule PhoenixDurableChannel.Channel do
 
     socket = Socket.assign(socket, :phx_fence, fence())
     stream = channel.durable_stream(socket)
-    reader = if token_held, do: stream.reader(socket), else: issued_reader(stream, socket)
+    reader = issued_reader(stream, socket, token_held)
     emit(:reader, socket, %{last: reader.last})
 
+    if exports?(stream, :fence, 1),
+      do: :ok = stream.fence(socket)
+
     Phoenix.Channel.push(socket, "phx_reader", reader)
-    {:noreply, Socket.assign(socket, :phx_received, count(stream, socket, reader.last))}
+    {:noreply, socket}
   end
 
   defp take_over(socket) do
@@ -192,24 +262,6 @@ defmodule PhoenixDurableChannel.Channel do
 
   defp fence, do: Base.url_encode64(:crypto.strong_rand_bytes(16), padding: false)
 
-  defp count(stream, socket, last) do
-    received = stream.received(socket)
-
-    case stream.count(socket, last, received) do
-      :moved ->
-        count(stream, socket, stream.reader(socket).last)
-
-      number ->
-        for command <- (last + 1)..(number - 1)//1 do
-          emit(:append, socket, %{number: command, received: nil})
-        end
-
-        emit(:received, socket, %{received: received})
-        emit(:count, socket, %{number: number, received: received})
-        received
-    end
-  end
-
   defp replaced(socket) do
     emit(:replaced, socket)
     Phoenix.Channel.push(socket, "phx_error", %{})
@@ -236,12 +288,9 @@ defmodule PhoenixDurableChannel.Channel do
   def push_durable(_stream, _socket, "phx_reply", _payload),
     do: raise(ArgumentError, "push_durable/3 can't push \"phx_reply\", the event of a reply")
 
-  def push_durable(stream, socket, event, payload),
-    do: append(stream, socket, event, payload, socket.assigns[:phx_received])
-
-  defp append(stream, socket, event, payload, received) do
-    number = stream.append(socket, event, payload, received)
-    emit(:append, socket, %{number: number, received: received})
+  def push_durable(stream, socket, event, payload) do
+    number = stream.append(socket, event, payload)
+    emit(:append, socket, %{number: number})
     push(socket, stream, number, event, payload)
   end
 
@@ -258,22 +307,18 @@ defmodule PhoenixDurableChannel.Channel do
   defp push(socket, _stream, _number, event, payload),
     do: Phoenix.Channel.push(socket, event, payload)
 
-  defp sync(stream, socket) do
-    received = socket.assigns.phx_received
-    reader = stream.reader(socket)
-    emit(:sync, socket, %{received: received, last: reader.last})
-    {:reply, {:ok, %{received: received, reader: reader}}, socket}
-  end
-
   defp read(stream, last, socket) do
     case stream.delivery() do
-      :channel -> read_pages(stream, last, socket)
-      :store -> {:reply, @invalid, socket}
+      :channel ->
+        %{last: latest, epoch: epoch} = stream.reader(socket)
+        read_pages(stream, last, latest, epoch, socket)
+
+      :store ->
+        {:reply, @invalid, socket}
     end
   end
 
-  defp read_pages(stream, last, socket) do
-    %{last: latest, epoch: epoch} = stream.reader(socket)
+  defp read_pages(stream, last, latest, epoch, socket) do
     sent = min(latest, last + @page)
 
     for {number, event, payload} <- stream.read(socket.topic, last, @page), number <= sent do
@@ -281,85 +326,9 @@ defmodule PhoenixDurableChannel.Channel do
     end
 
     if sent < latest,
-      do: read_pages(stream, sent, socket),
+      do: read_pages(stream, sent, latest, epoch, socket),
       else: {:reply, {:ok, %{sent: sent, epoch: epoch}}, socket}
   end
-
-  defp handle_durable(stream, number, socket, handle_in) do
-    received = socket.assigns.phx_received
-
-    cond do
-      number <= received ->
-        emit_push(socket, number, :old)
-        {:noreply, socket}
-
-      number > received + 1 ->
-        emit_push(socket, number, :ahead)
-        not_taken("out_of_order", socket)
-
-      true ->
-        socket
-        |> Socket.assign(:phx_number, number)
-        |> run(handle_in)
-        |> answered(stream, number)
-    end
-  end
-
-  defp run(socket, handle_in) do
-    handle_in.(socket)
-  catch
-    kind, reason ->
-      Logger.error(Exception.format(kind, reason, __STACKTRACE__))
-      {:reply, {:error, %{reason: "crashed"}}, socket}
-  end
-
-  defp answered({:retry, reason, socket}, _stream, number) do
-    emit_push(socket, number, :retry)
-    not_taken(reason, socket)
-  end
-
-  defp answered({:noreply, socket}, stream, number),
-    do: {:noreply, answer(stream, number, {:ok, %{}}, socket)}
-
-  defp answered({:noreply, socket, timeout_or_hibernate}, stream, number),
-    do: {:noreply, answer(stream, number, {:ok, %{}}, socket), timeout_or_hibernate}
-
-  defp answered({:reply, reply, socket}, stream, number),
-    do: {:noreply, answer(stream, number, reply(reply), socket)}
-
-  defp answered({:stop, reason, socket}, stream, number),
-    do: answered({:stop, reason, :ok, socket}, stream, number)
-
-  defp answered({:stop, reason, reply, socket}, stream, number),
-    do: {:stop, reason, reply(reply), answer(stream, number, reply(reply), socket)}
-
-  defp not_taken(reason, socket), do: {:reply, {:error, %{phx_not_taken: reason}}, socket}
-
-  defp reply(status) when is_atom(status), do: {status, %{}}
-  defp reply({status, response}) when is_atom(status), do: {status, response}
-
-  defp answer(stream, number, {status, response}, socket) do
-    emit_push(socket, number, status)
-
-    :ok =
-      append(
-        stream,
-        socket,
-        "phx_reply",
-        %{number: number, status: status, response: response},
-        number
-      )
-
-    Socket.assign(socket, :phx_received, number)
-  end
-
-  defp emit_push(socket, number, outcome),
-    do:
-      emit(:push, socket, %{
-        number: number,
-        received: socket.assigns.phx_received,
-        outcome: outcome
-      })
 
   defp emit(event, socket, metadata \\ %{}),
     do:

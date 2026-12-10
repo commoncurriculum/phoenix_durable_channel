@@ -5,7 +5,6 @@ defmodule TestServer.Application do
     children = [
       {Phoenix.PubSub, name: TestServer.PubSub},
       TestServer.Joins,
-      TestServer.Traces,
       PhoenixDurableChannel.Stream.Memory,
       PhoenixDurableChannel.Stream.DurableStreams,
       PhoenixDurableChannel.Stream.S2,
@@ -38,46 +37,6 @@ defmodule TestServer.Joins do
   def count(topic), do: Agent.get(__MODULE__, &Map.get(&1, topic, 0))
 
   def first_time?(key), do: increment(key) == 1
-end
-
-defmodule TestServer.Traces do
-  use Agent
-
-  @events [
-    :join,
-    :replace,
-    :kill,
-    :register,
-    :reader,
-    :received,
-    :count,
-    :sync,
-    :push,
-    :append,
-    :replaced
-  ]
-
-  def start_link(_) do
-    :telemetry.attach_many(
-      __MODULE__,
-      Enum.map(@events, &[:phoenix_durable_channel, &1]),
-      &__MODULE__.record/4,
-      nil
-    )
-
-    Agent.start_link(fn -> %{} end, name: __MODULE__)
-  end
-
-  def record([:phoenix_durable_channel, type], _measurements, metadata, _config) do
-    event = Map.put(Map.delete(metadata, :topic), :type, type)
-
-    Agent.update(
-      __MODULE__,
-      &Map.update(&1, metadata.topic, [event], fn events -> [event | events] end)
-    )
-  end
-
-  def events(topic), do: Agent.get(__MODULE__, &Enum.reverse(Map.get(&1, topic, [])))
 end
 
 defmodule TestServer.Presence do
@@ -115,47 +74,8 @@ defmodule TestServer.Endpoint do
   )
 
   plug(:durable_streams)
-  plug(:traces)
   plug(:s2_append)
   plug(:health)
-
-  def traces(%{method: "POST", path_info: ["traces"]} = connection, _options) do
-    {:ok, body, connection} = Plug.Conn.read_body(connection, length: :infinity)
-    %{"test" => test, "topic" => topic, "client" => client} = Jason.decode!(body)
-    directory = System.fetch_env!("TRACES")
-    File.mkdir_p!(directory)
-
-    File.write!(
-      Path.join(directory, "#{System.unique_integer([:positive, :monotonic])}.json"),
-      Jason.encode!(%{
-        test: test,
-        topic: topic,
-        client: client,
-        server: TestServer.Traces.events(topic)
-      })
-    )
-
-    connection |> Plug.Conn.send_resp(200, "ok") |> Plug.Conn.halt()
-  end
-
-  def traces(%{method: "POST", path_info: ["traces", "append"]} = connection, _options) do
-    {:ok, body, connection} = Plug.Conn.read_body(connection)
-    %{"topic" => topic, "number" => number} = Jason.decode!(body)
-
-    :telemetry.execute([:phoenix_durable_channel, :append], %{}, %{
-      topic: topic,
-      join_ref: nil,
-      number: number,
-      received: nil
-    })
-
-    connection
-    |> Plug.Conn.put_resp_header("access-control-allow-origin", "*")
-    |> Plug.Conn.send_resp(200, "ok")
-    |> Plug.Conn.halt()
-  end
-
-  def traces(connection, _options), do: connection
 
   def s2_append(%{method: "POST", path_info: ["s2", "append"]} = connection, _options) do
     {:ok, body, connection} = Plug.Conn.read_body(connection)
@@ -166,17 +86,7 @@ defmodule TestServer.Endpoint do
         %S2.V1.AppendRecord{body: Jason.encode!(%{event: "update", payload: %{body: body}})}
       end)
 
-    {:ok, %S2.V1.AppendAck{end: %S2.V1.StreamPosition{seq_num: last}}} =
-      S2.append(PhoenixDurableChannel.Stream.S2, stream, records)
-
-    Enum.each((last - length(bodies) + 1)..last//1, fn number ->
-      :telemetry.execute([:phoenix_durable_channel, :append], %{}, %{
-        topic: stream,
-        join_ref: nil,
-        number: number,
-        received: nil
-      })
-    end)
+    {:ok, %S2.V1.AppendAck{}} = S2.append(PhoenixDurableChannel.Stream.S2, stream, records)
 
     connection
     |> Plug.Conn.put_resp_header("access-control-allow-origin", "*")
@@ -239,7 +149,7 @@ defmodule TestServer.UserSocket do
   channel("room:*", TestServer.RoomChannel)
   channel("presence:*", TestServer.PresenceChannel)
   channel("durable:*", TestServer.DurableChannel)
-  channel("upgrading:*", TestServer.UpgradingChannel)
+  channel("deploy:*", TestServer.DeployChannel)
 
   @impl true
   def connect(%{"token" => "bad"}, _socket, _connect_info), do: :error
@@ -249,11 +159,35 @@ defmodule TestServer.UserSocket do
       {:ok,
        socket
        |> assign(:id, params["id"])
+       |> assign(:deploy, params["deploy"])
        |> assign(:auth_token, connect_info[:auth_token])}
 
   @impl true
   def id(%{assigns: %{id: nil}}), do: nil
   def id(%{assigns: %{id: id}}), do: "user_socket:" <> id
+end
+
+defmodule TestServer.DeployChannel do
+  use Phoenix.Channel
+
+  @impl true
+  def join(topic, params, %{assigns: %{deploy: "durable"}} = socket),
+    do: TestServer.DurableChannel.join(topic, params, socket)
+
+  def join(topic, params, socket), do: TestServer.RoomChannel.join(topic, params, socket)
+
+  @impl true
+  def handle_in(event, payload, %{assigns: %{deploy: "durable"}} = socket),
+    do: TestServer.DurableChannel.handle_in(event, payload, socket)
+
+  def handle_in(event, payload, socket),
+    do: TestServer.RoomChannel.handle_in(event, payload, socket)
+
+  @impl true
+  def handle_info(message, %{assigns: %{deploy: "durable"}} = socket),
+    do: TestServer.DurableChannel.handle_info(message, socket)
+
+  def handle_info(_message, socket), do: {:noreply, socket}
 end
 
 defmodule TestServer.RoomChannel do
@@ -282,13 +216,13 @@ defmodule TestServer.RoomChannel do
   def handle_in("joins", _payload, socket),
     do: {:reply, {:ok, %{joins: TestServer.Joins.count(socket.topic)}}, socket}
 
-  def handle_in("count", %{"key" => key}, socket),
-    do: {:reply, {:ok, %{count: TestServer.Joins.count(key)}}, socket}
-
-  def handle_in("upgrade", %{"topic" => topic}, socket) do
-    TestServer.Joins.increment("upgraded:" <> topic)
+  def handle_in("publish_to", %{"topic" => topic, "bodies" => bodies}, socket) do
+    send(:global.whereis_name({PhoenixDurableChannel.Channel, topic}), {:publish, bodies})
     {:reply, :ok, socket}
   end
+
+  def handle_in("count", %{"key" => key}, socket),
+    do: {:reply, {:ok, %{count: TestServer.Joins.count(key)}}, socket}
 
   def handle_in("slow", %{"sleep" => sleep} = payload, socket) do
     Process.sleep(sleep)
@@ -378,16 +312,10 @@ defmodule TestServer.DelegatingStream do
       defdelegate max_payload_bytes, to: unquote(store)
 
       @impl true
-      defdelegate append(socket, event, payload, received), to: unquote(store)
+      defdelegate append(socket, event, payload), to: unquote(store)
 
       @impl true
       defdelegate read(topic, number, limit), to: unquote(store)
-
-      @impl true
-      defdelegate received(socket), to: unquote(store)
-
-      @impl true
-      defdelegate count(socket, last, received), to: unquote(store)
 
       @impl true
       defdelegate reader(socket), to: unquote(store)
@@ -395,7 +323,7 @@ defmodule TestServer.DelegatingStream do
       @impl true
       defdelegate delivery, to: unquote(store)
 
-      defoverridable read: 3, count: 3, reader: 1, delivery: 0
+      defoverridable read: 3, reader: 1, delivery: 0
     end
   end
 end
@@ -414,31 +342,6 @@ defmodule TestServer.SlowMemory do
   end
 end
 
-defmodule TestServer.Contended do
-  use TestServer.DelegatingStream, to: PhoenixDurableChannel.Stream.Memory
-  @behaviour PhoenixDurableChannel.Stream.ThroughChannel
-  alias PhoenixDurableChannel.Stream.Memory
-
-  @impl true
-  defdelegate epoch(socket), to: Memory
-
-  @impl true
-  def count(socket, last, received) do
-    if TestServer.Joins.increment("contended:" <> socket.topic) == 1 do
-      number = Memory.append(socket, "update", %{body: "between"}, nil)
-
-      :telemetry.execute([:phoenix_durable_channel, :append], %{}, %{
-        topic: socket.topic,
-        join_ref: nil,
-        number: number,
-        received: nil
-      })
-    end
-
-    Memory.count(socket, last, received)
-  end
-end
-
 defmodule TestServer.Unreadable do
   use TestServer.DelegatingStream, to: PhoenixDurableChannel.Stream.Memory
 
@@ -448,6 +351,9 @@ end
 
 defmodule TestServer.Elsewhere do
   use TestServer.DelegatingStream, to: PhoenixDurableChannel.Stream.S2
+
+  @impl true
+  defdelegate fence(socket), to: PhoenixDurableChannel.Stream.S2
 
   @impl true
   def reader(socket),
@@ -478,36 +384,6 @@ defmodule TestServer.ExpiringDurableStreams do
   end
 end
 
-defmodule TestServer.UpgradingChannel do
-  use Phoenix.Channel
-
-  @impl true
-  def join(topic, params, socket) do
-    if TestServer.Joins.count("upgraded:" <> topic) == 0 do
-      TestServer.Joins.increment("old_joins:" <> topic)
-      {:ok, %{}, assign(socket, :old, true)}
-    else
-      TestServer.DurableChannel.join(topic, params, socket)
-    end
-  end
-
-  @impl true
-  def handle_in(event, _payload, %{assigns: %{old: true}}),
-    do: raise("a deploy from before PhoenixDurableChannel has no #{event}")
-
-  def handle_in(event, payload, socket),
-    do: TestServer.DurableChannel.handle_in(event, payload, socket)
-
-  @impl true
-  defdelegate handle_info(message, socket), to: TestServer.DurableChannel
-
-  @impl true
-  def terminate(_reason, socket) do
-    if socket.assigns[:old], do: TestServer.Joins.increment("old_left:" <> socket.topic)
-    :ok
-  end
-end
-
 defmodule TestServer.DurableChannel do
   use Phoenix.Channel
 
@@ -527,8 +403,7 @@ defmodule TestServer.DurableChannel do
              "durable-streams-expiring" => TestServer.ExpiringDurableStreams,
              "elsewhere" => TestServer.Elsewhere,
              "slow" => TestServer.SlowMemory,
-             "unreadable" => TestServer.Unreadable,
-             "contended" => TestServer.Contended
+             "unreadable" => TestServer.Unreadable
            })
 
   def durable_stream(socket), do: Map.get(@streams, socket.assigns[:stream], Memory)
@@ -555,13 +430,13 @@ defmodule TestServer.DurableChannel do
 
   def handle_info(:not_durable, socket), do: {:noreply, assign(socket, phx_durable: false)}
 
-  def handle_info(:forget, socket) do
-    :ets.insert(Memory, {socket.topic, %{Memory.kept(socket.topic) | messages: []}})
+  def handle_info(:greet, socket) do
+    push_durable(socket, "update", %{body: "welcome"})
     {:noreply, socket}
   end
 
-  def handle_info(:greet, socket) do
-    push_durable(socket, "update", %{body: "welcome"})
+  def handle_info({:publish, bodies}, socket) do
+    for body <- bodies, do: push_durable(socket, "update", %{body: body})
     {:noreply, socket}
   end
 
@@ -571,27 +446,21 @@ defmodule TestServer.DurableChannel do
     {:reply, :ok, socket}
   end
 
+  def handle_in("refuse", payload, socket), do: {:reply, {:error, payload}, socket}
+
   def handle_in("publish_event", %{"event" => event}, socket) do
     push_durable(socket, event, %{})
     {:reply, :ok, socket}
   end
 
-  def handle_in("append_unpushed", %{"event" => event, "payload" => payload}, socket) do
-    number = durable_stream(socket).append(socket, event, payload, socket.assigns.phx_received)
-
-    :telemetry.execute([:phoenix_durable_channel, :append], %{}, %{
-      topic: socket.topic,
-      join_ref: socket.join_ref,
-      number: number,
-      received: socket.assigns.phx_received
-    })
-
-    push_durable(socket, "update", %{body: "after"})
-    {:reply, :ok, socket}
+  def handle_in("push_null_reply", _payload, socket) do
+    push(socket, "phx_reply", %{status: "error", response: %{ignored: true}})
+    {:reply, {:ok, %{pushed: true}}, socket}
   end
 
-  def handle_in("publish_large", _payload, socket) do
-    push_durable(socket, "large", %{body: String.duplicate("x", 600_000)})
+  def handle_in("append_unpushed", %{"event" => event, "payload" => payload}, socket) do
+    append_silently(socket, event, payload)
+    push_durable(socket, "update", %{body: "after"})
     {:reply, :ok, socket}
   end
 
@@ -620,17 +489,8 @@ defmodule TestServer.DurableChannel do
       body: Jason.encode!(%{event: "update", payload: %{body: "late"}})
     }
 
-    case S2.append(PhoenixDurableChannel.Stream.S2, socket.topic, [record],
-           fencing_token: fence
-         ) do
+    case S2.append(PhoenixDurableChannel.Stream.S2, socket.topic, [record], fencing_token: fence) do
       {:ok, %S2.V1.AppendAck{end: %S2.V1.StreamPosition{seq_num: number}}} ->
-        :telemetry.execute([:phoenix_durable_channel, :append], %{}, %{
-          topic: socket.topic,
-          join_ref: nil,
-          number: number,
-          received: nil
-        })
-
         {:reply, {:ok, %{appended: number}}, socket}
 
       {:error, %S2.Error{code: code}} ->
@@ -644,36 +504,17 @@ defmodule TestServer.DurableChannel do
       body: <<0::64>>
     }
 
-    case S2.append(PhoenixDurableChannel.Stream.S2, socket.topic, [trim]) do
-      {:ok, %S2.V1.AppendAck{end: %S2.V1.StreamPosition{seq_num: number}}} ->
-        :telemetry.execute([:phoenix_durable_channel, :append], %{}, %{
-          topic: socket.topic,
-          join_ref: socket.join_ref,
-          number: number,
-          received: nil
-        })
-
-        {:reply, :ok, socket}
-    end
+    {:ok, %S2.V1.AppendAck{}} = S2.append(PhoenixDurableChannel.Stream.S2, socket.topic, [trim])
+    {:reply, :ok, socket}
   end
 
-  def handle_in("publish_silently", %{"body" => body}, socket) do
-    number =
-      durable_stream(socket).append(socket, "update", %{body: body}, socket.assigns.phx_received)
+  def handle_in("publish_silently", %{"body" => body} = payload, socket) do
+    number = append_silently(socket, "update", %{body: body})
 
-    :telemetry.execute([:phoenix_durable_channel, :append], %{}, %{
-      topic: socket.topic,
-      join_ref: socket.join_ref,
-      number: number,
-      received: socket.assigns.phx_received
-    })
+    if payload["forget"],
+      do: :ets.insert(Memory, {socket.topic, %{Memory.kept(socket.topic) | messages: []}})
 
     {:reply, {:ok, %{number: number}}, socket}
-  end
-
-  def handle_in("forget", _payload, socket) do
-    :ets.insert(Memory, {socket.topic, %{Memory.kept(socket.topic) | messages: []}})
-    {:reply, :ok, socket}
   end
 
   def handle_in("reset", _payload, socket) do
@@ -699,11 +540,8 @@ defmodule TestServer.DurableChannel do
   def handle_in("durable", _payload, socket),
     do: {:reply, {:ok, %{durable: Map.get(socket.assigns, :phx_durable, false)}}, socket}
 
-  def handle_in("ledger", _payload, socket) do
-    received = durable_stream(socket).received(socket)
-    sent = durable_stream(socket).reader(socket).last
-    {:reply, {:ok, %{received: received, sent: sent}}, socket}
-  end
+  def handle_in("ledger", _payload, socket),
+    do: {:reply, {:ok, %{sent: durable_stream(socket).reader(socket).last}}, socket}
 
   def handle_in("counts", %{"topic" => topic}, socket),
     do:
@@ -718,8 +556,27 @@ defmodule TestServer.DurableChannel do
     do: {:reply, {:ok, %{handled: TestServer.Joins.count("handled:" <> socket.topic)}}, socket}
 
   def handle_in("kill_transport", _payload, socket) do
-    Process.exit(socket.transport_pid, :kill)
-    {:noreply, socket}
+    transport = socket.transport_pid
+
+    spawn(fn ->
+      Process.sleep(50)
+      Process.exit(transport, :kill)
+    end)
+
+    {:reply, :ok, socket}
+  end
+
+  def handle_in("echo_binary", {:binary, data}, socket),
+    do: {:reply, {:ok, {:binary, data}}, socket}
+
+  def handle_in("slow_binary", {:binary, data}, socket) do
+    Process.sleep(150)
+    {:reply, {:ok, {:binary, data}}, socket}
+  end
+
+  def handle_in("slow", %{"sleep" => sleep}, socket) do
+    Process.sleep(sleep)
+    {:reply, :ok, socket}
   end
 
   def handle_in("action", %{"body" => "refuse"}, socket),
@@ -736,35 +593,11 @@ defmodule TestServer.DurableChannel do
   def handle_in("action", %{"body" => "ok"}, socket), do: {:reply, :ok, socket}
   def handle_in("action", %{"body" => "crash"}, _socket), do: raise("crash requested by the test")
 
-  def handle_in("action", %{"body" => "lose_reply"}, socket) do
-    Process.exit(socket.transport_pid, :kill)
-    {:noreply, socket}
-  end
+  def handle_in("action", %{"body" => "lose_reply"} = action, socket) do
+    if TestServer.Joins.increment("handled:" <> socket.topic) == 1,
+      do: Process.exit(socket.transport_pid, :kill)
 
-  def handle_in("action", %{"body" => "lose_and_forget_reply"}, socket) do
-    send(self(), :forget)
-    Process.exit(socket.transport_pid, :kill)
-    {:reply, :ok, socket}
-  end
-
-  def handle_in("action", %{"body" => "skip_and_forget_reply"}, socket) do
-    number =
-      durable_stream(socket).append(
-        socket,
-        "update",
-        %{body: "unseen"},
-        socket.assigns.phx_received
-      )
-
-    :telemetry.execute([:phoenix_durable_channel, :append], %{}, %{
-      topic: socket.topic,
-      join_ref: socket.join_ref,
-      number: number,
-      received: socket.assigns.phx_received
-    })
-
-    send(self(), :forget)
-    {:reply, :ok, socket}
+    {:reply, {:ok, action}, socket}
   end
 
   def handle_in("action", %{"body" => "busy_once"} = action, socket) do
@@ -773,8 +606,16 @@ defmodule TestServer.DurableChannel do
       else: {:reply, {:ok, action}, socket}
   end
 
+  def handle_in("action", %{"body" => "busy_object"} = action, socket) do
+    if TestServer.Joins.first_time?("busy_object:" <> socket.topic),
+      do: {:retry, %{wait: 10}, socket},
+      else: {:reply, {:ok, action}, socket}
+  end
+
   def handle_in("action", %{"body" => "refuse_and_lose"}, socket) do
-    Process.exit(socket.transport_pid, :kill)
+    if TestServer.Joins.first_time?("refuse_and_lose:" <> socket.topic),
+      do: Process.exit(socket.transport_pid, :kill)
+
     {:reply, {:error, %{reason: "refused"}}, socket}
   end
 
@@ -785,28 +626,12 @@ defmodule TestServer.DurableChannel do
   end
 
   def handle_in("publish_many_silently", %{"count" => count}, socket) do
-    Enum.each(1..count, fn body ->
-      number =
-        durable_stream(socket).append(
-          socket,
-          "update",
-          %{body: body},
-          socket.assigns.phx_received
-        )
-
-      :telemetry.execute([:phoenix_durable_channel, :append], %{}, %{
-        topic: socket.topic,
-        join_ref: socket.join_ref,
-        number: number,
-        received: socket.assigns.phx_received
-      })
-    end)
-
+    Enum.each(1..count, &append_silently(socket, "update", %{body: &1}))
     {:reply, :ok, socket}
   end
 
-  def handle_in("action", %{"body" => "number"}, socket),
-    do: {:reply, {:ok, %{number: socket.assigns.phx_number}}, socket}
-
   def handle_in("action", action, socket), do: {:reply, {:ok, action}, socket}
+
+  defp append_silently(socket, event, payload),
+    do: durable_stream(socket).append(socket, event, payload)
 end

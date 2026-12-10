@@ -11,7 +11,6 @@ type ChannelEvent =
   | { type: "SOCKET_OPEN"; connection: number }
   | { type: "SOCKET_CLOSED"; connection: number }
   | { type: "JOIN_REPLY"; ref: string | null; status: string; response: unknown }
-  | { type: "JOIN_REFUSED"; ref: string | null; response: unknown }
   | { type: "LEAVE_REPLY"; ref: string | null }
   | { type: "SERVER_ERROR"; reason: unknown }
   | { type: "SERVER_CLOSE"; reason: unknown }
@@ -55,8 +54,7 @@ export const channelMachine = setup({
     carriesJoin: ({ context, event }) =>
       event.type === "JOIN_ENCODED" && event.ref === context.joinRef,
     answersJoin: ({ context, event }) =>
-      (event.type === "JOIN_REPLY" || event.type === "JOIN_REFUSED") &&
-      event.ref === context.joinRef,
+      event.type === "JOIN_REPLY" && event.ref === context.joinRef,
     acceptsJoin: ({ context, event }) =>
       event.type === "JOIN_REPLY" && event.ref === context.joinRef && event.status === "ok",
     answersLeave: ({ context, event }) =>
@@ -155,17 +153,6 @@ export const channelMachine = setup({
                 },
               },
               on: {
-                JOIN_REFUSED: {
-                  guard: "answersJoin",
-                  target: "#channel.member.errored",
-                  actions: [
-                    {
-                      type: "answerJoin",
-                      params: ({ event }) => ({ status: "error", response: event.response }),
-                    },
-                    "leaveJoin",
-                  ],
-                },
                 JOIN_REPLY: [
                   {
                     guard: "acceptsJoin",

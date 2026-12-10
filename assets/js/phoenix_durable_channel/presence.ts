@@ -1,4 +1,3 @@
-import type { Channel } from "./channel"
 import { decodePresenceDiff, decodePresenceState } from "./wire"
 
 export interface PresenceMeta {
@@ -20,7 +19,26 @@ const clone = <T>(value: T): T => structuredClone(value)
 const presenceState = (state: PresenceState = {}): PresenceState =>
   Object.assign(Object.create(null), clone(state))
 
-export class Presence {
+export interface PresenceChannel<
+  State extends string = "presence_state",
+  Diff extends string = "presence_diff",
+> {
+  joinRef(): string | null
+  on(event: State, callback: (payload: unknown) => void): number
+  on(event: Diff, callback: (payload: unknown) => void): number
+}
+
+type PresenceOptions<State extends string, Diff extends string> = [
+  "presence_state",
+  "presence_diff",
+] extends [State, Diff]
+  ? [options?: { events?: { state: State; diff: Diff } }]
+  : [options: { events: { state: State; diff: Diff } }]
+
+export class Presence<
+  State extends string = "presence_state",
+  Diff extends string = "presence_diff",
+> {
   state: PresenceState = presenceState()
   pendingDiffs: Array<PresenceDiff> = []
   joinRef: string | null = null
@@ -31,13 +49,12 @@ export class Presence {
   }
 
   constructor(
-    readonly channel: Channel,
-    options: { events?: { state: string; diff: string } } = {},
+    readonly channel: PresenceChannel<State, Diff>,
+    ...[options]: PresenceOptions<State, Diff>
   ) {
-    const events = options.events ?? {
-      state: "presence_state",
-      diff: "presence_diff",
-    }
+    const events =
+      options?.events ??
+      ({ state: "presence_state", diff: "presence_diff" } as { state: State; diff: Diff })
 
     channel.on(events.state, (newState) => {
       const { onJoin, onLeave, onSync } = this.caller

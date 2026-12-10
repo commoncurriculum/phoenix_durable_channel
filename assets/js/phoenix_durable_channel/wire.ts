@@ -20,23 +20,13 @@ export const decodeReply = Schema.decodeUnknownSync(
   Schema.Struct({ status: Schema.String, response: Schema.Unknown }),
 )
 
-export const decodeDurableReply = Schema.decodeUnknownOption(
-  Schema.Struct({ number: Schema.Number, status: Schema.String, response: Schema.Unknown }),
-)
-
-export const isCount = Schema.is(Schema.Struct({ received: Schema.Number }))
-
-export const decodeSyncReply = Schema.decodeUnknownSync(
-  Schema.Struct({ received: Schema.Number, reader: Schema.Unknown }),
-)
-
 export const decodeReadReply = Schema.decodeUnknownSync(
   Schema.Struct({ sent: Schema.Number, epoch: Schema.String }),
 )
 
 export const isNotTaken = Schema.is(
   Schema.Union(
-    Schema.Struct({ phx_not_taken: Schema.String }),
+    Schema.Struct({ phx_not_taken: Schema.Unknown }),
     Schema.Struct({ reason: Schema.Literal("unmatched topic") }),
   ),
 )
@@ -106,6 +96,8 @@ const PublishedReader = Schema.Struct(
   },
   Schema.Record({ key: Schema.String, value: Schema.Unknown }),
 )
+
+export type PublishedReader = typeof PublishedReader.Type
 
 export const isDurableJoinReply = Schema.is(Schema.Struct({ phx_durable: Schema.Literal(true) }))
 

@@ -214,25 +214,34 @@
   (teardown! [_ _test])
   (close! [_ _test]))
 
-(defn dedupe-adjacent
-  [entries]
-  (map first (partition-by identity entries)))
+(defn valid-waves?
+  [stream]
+  (loop [remaining (map second stream)
+         prev 0
+         floor 1]
+    (if-let [[pos & more] (seq remaining)]
+      (cond
+        (= pos (inc prev)) (recur more pos floor)
+        (<= floor pos prev) (recur more pos pos)
+        :else false)
+      true)))
 
 (defn client-problems
   [client stream delivered pushes]
-  (let [handled (dedupe-adjacent stream)
+  (let [handled (distinct stream)
         positions (map second handled)
         pushed (into {} (keep #(when (:position %) [(:position %) (:value %)]) pushes))
         acknowledged (keep #(when (= :ok (:type %)) (:position %)) pushes)
         problems (cond-> {}
-                   (not= positions (range 1 (inc (count positions))))
-                   (assoc :out-of-order positions)
+                   (or (not= positions (range 1 (inc (count positions))))
+                       (not (valid-waves? stream)))
+                   (assoc :out-of-order (map second stream))
 
                    (seq (remove #(<= % (count positions)) acknowledged))
                    (assoc :lost (sort (remove #(<= % (count positions)) acknowledged)))
 
-                   (seq (remove (fn [[value position]] (= value (get pushed position value))) handled))
-                   (assoc :unexpected (remove (fn [[value position]] (= value (get pushed position value))) handled))
+                   (seq (remove (fn [[value position]] (= value (get pushed position value))) stream))
+                   (assoc :unexpected (remove (fn [[value position]] (= value (get pushed position value))) stream))
 
                    (not= (map second stream) delivered)
                    (assoc :delivered-not-stream {:stream (map second stream) :delivered delivered}))]
@@ -253,8 +262,8 @@
         {:valid? (and (some? read) (empty? problems) (empty? failed))
          :read? (some? read)
          :acknowledged-count (count (filter #(= :ok (:type %)) completions))
-         :handled-count (reduce + (map #(count (dedupe-adjacent %)) (vals (:streams read))))
-         :reruns (reduce + (map #(- (count %) (count (dedupe-adjacent %))) (vals (:streams read))))
+         :handled-count (reduce + (map #(count (distinct %)) (vals (:streams read))))
+         :reruns (reduce + (map #(- (count %) (count (distinct %))) (vals (:streams read))))
          :delivered-count (reduce + (map count (vals (:delivered read))))
          :failed (map #(select-keys % [:value :client :position :error]) failed)
          :problems problems}))))

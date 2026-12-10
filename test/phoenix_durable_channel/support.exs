@@ -9,11 +9,17 @@ defmodule PhoenixDurableChannel.Test.ClientChannel do
   use Phoenix.Channel
   use PhoenixDurableChannel.Channel
 
+  def join(_topic, %{"echo_params" => true} = params, socket),
+    do: {:ok, %{params: params}, socket}
+
+  def join(_topic, %{"non_map_reply" => true}, socket),
+    do: {:ok, [:plain_list], socket}
+
   def join(_topic, _params, socket), do: {:ok, socket}
 
-  def handle_in("run", _payload, socket) do
-    send(socket.assigns.test, {:ran, socket.assigns.phx_number})
-    {:reply, :ok, socket}
+  def handle_in("run", payload, socket) do
+    send(socket.assigns.test, {:ran, payload})
+    {:reply, {:ok, payload}, socket}
   end
 
   def handle_in("return", {:return, result}, socket) do
@@ -41,10 +47,18 @@ defmodule PhoenixDurableChannel.Test.ClientChannel do
   end
 end
 
+defmodule PhoenixDurableChannel.Test.NoHandleInChannel do
+  use Phoenix.Channel
+  use PhoenixDurableChannel.Channel
+
+  def join(_topic, _params, socket), do: {:ok, socket}
+end
+
 defmodule PhoenixDurableChannel.Test.UserSocket do
   use Phoenix.Socket
 
   channel("client:*", PhoenixDurableChannel.Test.ClientChannel)
+  channel("empty:*", PhoenixDurableChannel.Test.NoHandleInChannel)
 
   def connect(_params, socket, _connect_info), do: {:ok, socket}
   def id(_socket), do: nil
@@ -88,12 +102,6 @@ defmodule PhoenixDurableChannel.Test do
     UserSocket
     |> socket(nil, %{test: self()})
     |> subscribe_and_join(ClientChannel, topic, params)
-  end
-
-  def received(socket) do
-    ref = push(socket, "phx_sync", %{})
-    assert_reply(ref, :ok, %{received: received})
-    received
   end
 
   def idle(pid, attempts \\ 100) do

@@ -26,34 +26,16 @@ defmodule PhoenixDurableChannel.Stream.Memory do
   end
 
   @impl GenServer
-  def handle_call({:append, topic, event, payload, received}, _from, state) do
+  def handle_call({:append, topic, event, payload}, _from, state) do
     kept = kept(topic)
     number = kept.latest + 1
 
     messages =
       Enum.take([%{number: number, event: event, payload: payload} | kept.messages], state.kept)
 
-    put(topic, %{kept | latest: number, messages: messages, received: received || kept.received})
+    put(topic, %{kept | latest: number, messages: messages})
 
     {:reply, number, state}
-  end
-
-  def handle_call({:count, topic, last, received}, _from, state) do
-    kept = kept(topic)
-
-    if kept.latest == last do
-      message = %{
-        number: last + 1,
-        event: "phx_reply",
-        payload: Jason.encode!(%{received: received})
-      }
-
-      messages = Enum.take([message | kept.messages], state.kept)
-      put(topic, %{kept | latest: last + 1, messages: messages, received: received})
-      {:reply, last + 1, state}
-    else
-      {:reply, :moved, state}
-    end
   end
 
   def handle_call({:watch, topic, channel}, _from, state) do
@@ -109,21 +91,10 @@ defmodule PhoenixDurableChannel.Stream.Memory do
         %{
           epoch: Base.url_encode64(:crypto.strong_rand_bytes(9)),
           latest: 0,
-          messages: [],
-          received: 0
+          messages: []
         }
     end
   end
-
-  @impl PhoenixDurableChannel.Stream
-  def received(socket) do
-    :ok = GenServer.call(__MODULE__, {:watch, socket.topic, self()})
-    kept(socket.topic).received
-  end
-
-  @impl PhoenixDurableChannel.Stream
-  def count(socket, last, received),
-    do: GenServer.call(__MODULE__, {:count, socket.topic, last, received})
 
   defp put(topic, kept),
     do:
@@ -133,12 +104,8 @@ defmodule PhoenixDurableChannel.Stream.Memory do
       )
 
   @impl PhoenixDurableChannel.Stream
-  def append(socket, event, payload, received),
-    do:
-      GenServer.call(
-        __MODULE__,
-        {:append, socket.topic, event, Jason.encode!(payload), received}
-      )
+  def append(socket, event, payload),
+    do: GenServer.call(__MODULE__, {:append, socket.topic, event, Jason.encode!(payload)})
 
   @impl PhoenixDurableChannel.Stream
   def read(topic, number, limit) do

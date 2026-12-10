@@ -9,16 +9,21 @@ import {
   type Resume,
   type StreamMessage,
 } from "../assets/js/phoenix_durable_channel/stream"
-import { answer, join, openSocket, phoenixUrl, waitFor } from "./support/helpers"
+import {
+  answer,
+  durableTopic,
+  fast,
+  join,
+  openSocket,
+  phoenixUrl,
+  topic as roomTopic,
+  updates,
+  waitFor,
+} from "./support/helpers"
 
 const s2Url = inject("s2Url")
 const durableStreamsUrl = inject("durableStreamsUrl")
 const basin = "phoenix-durable-channel"
-const fast = { rejoinAfterMs: () => 10, reconnectAfterMs: () => 10 }
-
-function durableTopic(name: string): string {
-  return `durable:${name}:${Math.random().toString(36).slice(2)}`
-}
 
 async function appendToS2(stream: string, bodies: Array<string>): Promise<void> {
   const response = await fetch(`${phoenixUrl.replace("ws", "http")}/s2/append`, {
@@ -34,12 +39,6 @@ async function deleteS2Stream(stream: string): Promise<void> {
     headers: { "s2-basin": basin },
   })
   expect(response.ok).toBe(true)
-}
-
-function updates(channel: Channel): Array<string> {
-  const bodies: Array<string> = []
-  channel.on("update", (payload) => bodies.push((payload as { body: string }).body))
-  return bodies
 }
 
 async function publish(channel: Channel, body: string): Promise<void> {
@@ -58,7 +57,7 @@ test("the server names S2 in its join reply, and the channel reads its durable m
   await appendToS2(topic, ["one"])
   const socket = openSocket("/socket", fast)
   socket.connect()
-  const channel = socket.channel(topic, { stream: "s2" }, { durable: true, after: 0 })
+  const channel = socket.channel(topic, { stream: "s2" }, { after: 0 })
   const seen = updates(channel)
   expect(await joinedReader(channel)).toEqual({
     type: "s2",
@@ -66,7 +65,7 @@ test("the server names S2 in its join reply, and the channel reads its durable m
     basin,
     stream: topic,
     token: null,
-    last: 3,
+    last: 2,
   })
 
   await waitFor(() => seen.length === 1)
@@ -87,7 +86,7 @@ test("without a number, a channel reads what the store gets after the join, howe
   await appendToS2(topic, ["before"])
   const socket = openSocket("/socket", fast)
   socket.connect()
-  const channel = socket.channel(topic, { stream: "s2" }, { durable: true })
+  const channel = socket.channel(topic, { stream: "s2" })
   const seen = updates(channel)
   await join(channel)
   await appendToS2(topic, ["after"])
@@ -102,7 +101,7 @@ test("a read that ends is read again, after a backoff, from the last message del
   const topic = durableTopic("again")
   const socket = openSocket("/socket", { ...fast, logger: (_kind, message) => logs.push(message) })
   socket.connect()
-  const channel = socket.channel(topic, { stream: "s2" }, { durable: true, after: 0 })
+  const channel = socket.channel(topic, { stream: "s2" }, { after: 0 })
   const seen = updates(channel)
   const skipped: Array<unknown> = []
   channel.on("phx_skipped", (payload) => skipped.push(payload))
@@ -114,7 +113,6 @@ test("a read that ends is read again, after a backoff, from the last message del
   await pause(300)
   await appendToS2(topic, [
     "the join's fence again",
-    "the join's count again",
     "one again",
     "the deletion's trim again",
     "two",
@@ -134,7 +132,7 @@ test("an app reads a store the client has no reader for with its own, and withou
   })
   socket.connect()
 
-  const unread = socket.channel(durableTopic("unread"), { stream: "elsewhere" }, { durable: true })
+  const unread = socket.channel(durableTopic("unread"), { stream: "elsewhere" })
   expect((await joinedReader(unread)).type).toBe("elsewhere")
   await waitFor(() => logs.includes('no reader for the store "elsewhere"'))
 
@@ -143,7 +141,6 @@ test("an app reads a store the client has no reader for with its own, and withou
     topic,
     { stream: "elsewhere" },
     {
-      durable: true,
       after: 0,
       readers: {
         elsewhere: (published) =>
@@ -171,7 +168,6 @@ test("a number a reader passes is no message, and the numbers it jumps over are 
     topic,
     { stream: "elsewhere" },
     {
-      durable: true,
       after: 0,
       readers: {
         elsewhere: (published) => ({
@@ -204,7 +200,6 @@ test("while the store cannot be reached, the channel keeps trying and stays join
     durableTopic("unreachable"),
     { stream: "s2" },
     {
-      durable: true,
       readers: {
         s2: () =>
           new S2Stream({
@@ -249,13 +244,13 @@ test("the server names a Durable Streams store, and a node whose next number ano
   const topic = durableTopic("durable-streams")
   const socket = openSocket("/socket", fast)
   socket.connect()
-  const channel = socket.channel(topic, { stream: "durable-streams" }, { durable: true, after: 0 })
+  const channel = socket.channel(topic, { stream: "durable-streams" }, { after: 0 })
   const seen = updates(channel)
   const reader = await joinedReader(channel)
   expect(reader).toMatchObject({
     type: "durable-streams",
     url: `${durableStreamsUrl}/v1/stream/phoenix-durable-channel/${encodeURIComponent(topic)}`,
-    last: 1,
+    last: 0,
   })
   expect(reader["token"]).toEqual(expect.any(String))
 
@@ -268,19 +263,15 @@ test("the server names a Durable Streams store, and a node whose next number ano
     headers: {
       authorization: `Bearer ${await durableStreamsToken("write", topic)}`,
       "content-type": "application/json",
-      "stream-seq": "4".padStart(20, "0"),
+      "stream-seq": "3".padStart(20, "0"),
     },
     body: JSON.stringify({
-      number: 4,
+      number: 3,
       event: "update",
       payload: { body: "another node" },
     }),
   })
   expect(response.ok).toBe(true)
-  await fetch(`${phoenixUrl.replace("ws", "http")}/traces/append`, {
-    method: "POST",
-    body: JSON.stringify({ topic, number: 4 }),
-  })
   await waitFor(() => seen.length === 3)
 
   await publish(channel, "four")
@@ -304,7 +295,6 @@ test("a rejoin keeps the read token the channel holds: the server mints none, an
     topic,
     { stream: "durable-streams" },
     {
-      durable: true,
       after: 0,
       readers: {
         "durable-streams": (reader, refresh) => ({
@@ -321,10 +311,12 @@ test("a rejoin keeps the read token the channel holds: the server mints none, an
   let errors = 0
   channel.onError(() => errors++)
   await join(channel)
+  const room = socket.channel(roomTopic("kept-token"))
+  await join(room)
   await publish(channel, "one")
   await waitFor(() => seen.length === 1)
 
-  channel.push("publish_event", { event: "phx_reply" })
+  room.push("kill_transport")
   await waitFor(() => errors === 1)
   await waitFor(() => channel.state === "joined")
   await waitFor(() => published.length === 2)
@@ -359,54 +351,58 @@ test("a Durable Streams read after the last one, or after where the join said th
   const topic = durableTopic("offsets")
   const socket = openSocket("/socket", fast)
   socket.connect()
-  const channel = socket.channel(topic, { stream: "durable-streams" }, { durable: true })
+  const channel = socket.channel(topic, { stream: "durable-streams" })
   const reader = await joinedReader(channel)
   const token = String(reader["token"])
   const stream = new DurableStream({
     url: String(reader["url"]),
     token,
   })
-  await publish(channel, "one")
-  await publish(channel, "two")
+  const room = socket.channel(roomTopic("offsets"))
+  await join(room)
+  const publishFromServer = async (body: string) => {
+    expect((await answer(room.push("publish_to", { topic, bodies: [body] }))).status).toBe("ok")
+  }
+  await publishFromServer("one")
+  await publishFromServer("two")
   const numbers = (read: { delivered: Array<StreamMessage> }) =>
     read.delivered.map((message) => message.number)
 
   const first = collect(stream, 0)
-  await waitFor(() => first.reached.at(-1)?.number === 3)
+  await waitFor(() => first.reached.at(-1)?.number === 2)
   first.stop()
   expect(first.delivered).toEqual([
-    { number: 1, event: "phx_reply", payload: { received: 0 } },
-    { number: 2, event: "update", payload: { body: "one" } },
-    { number: 3, event: "update", payload: { body: "two" } },
+    { number: 1, event: "update", payload: { body: "one" } },
+    { number: 2, event: "update", payload: { body: "two" } },
   ])
 
-  const reachedThree = first.reached.at(-1)
-  expect(reachedThree).toEqual({ number: 3, offset: expect.any(String) })
-  const resumed = collect(stream, 3, reachedThree)
-  await publish(channel, "three")
+  const reachedTwo = first.reached.at(-1)
+  expect(reachedTwo).toEqual({ number: 2, offset: expect.any(String) })
+  const resumed = collect(stream, 2, reachedTwo)
+  await publishFromServer("three")
   await waitFor(() => resumed.delivered.length === 1)
   resumed.stop()
-  expect(numbers(resumed)).toEqual([4])
+  expect(numbers(resumed)).toEqual([3])
 
-  const fromTheStart = collect(stream, 2, reachedThree)
-  await waitFor(() => fromTheStart.delivered.length === 4)
+  const fromTheStart = collect(stream, 1, reachedTwo)
+  await waitFor(() => fromTheStart.delivered.length === 3)
   fromTheStart.stop()
-  expect(numbers(fromTheStart)).toEqual([1, 2, 3, 4])
+  expect(numbers(fromTheStart)).toEqual([1, 2, 3])
 
   const laterReader = (await answer(channel.push("phx_reader"))).response as PublishedReader
-  expect(laterReader["last"]).toBe(4)
+  expect(laterReader["last"]).toBe(3)
   const fromTheJoin = collect(
     new DurableStream({
       url: String(reader["url"]),
       token,
-      resume: { number: 4, offset: String(laterReader["offset"]) },
+      resume: { number: 3, offset: String(laterReader["offset"]) },
     }),
-    4,
+    3,
   )
-  await publish(channel, "four")
+  await publishFromServer("four")
   await waitFor(() => fromTheJoin.delivered.length === 1)
   fromTheJoin.stop()
-  expect(numbers(fromTheJoin)).toEqual([5])
+  expect(numbers(fromTheJoin)).toEqual([4])
 })
 
 test("a channel whose Durable Streams read fails reads again from where the store said it had reached", async () => {
@@ -418,7 +414,6 @@ test("a channel whose Durable Streams read fails reads again from where the stor
     topic,
     { stream: "durable-streams" },
     {
-      durable: true,
       after: 0,
       readers: {
         "durable-streams": (published, refresh) => ({
@@ -457,11 +452,7 @@ test("a channel whose Durable Streams read fails reads again from where the stor
 test("a Durable Streams read without a token is refused, and fails", async () => {
   const socket = openSocket("/socket", fast)
   socket.connect()
-  const channel = socket.channel(
-    durableTopic("refused"),
-    { stream: "durable-streams" },
-    { durable: true },
-  )
+  const channel = socket.channel(durableTopic("refused"), { stream: "durable-streams" })
   const reader = await joinedReader(channel)
   const refused = collect(new DurableStream({ url: String(reader["url"]), token: null }), 0)
   await waitFor(() => refused.failures.length === 1)
@@ -475,7 +466,7 @@ test("a read token that expired is fetched again, and asked for again when the a
   const channel = socket.channel(
     durableTopic("expiring"),
     { stream: "durable-streams-expiring" },
-    { durable: true, after: 0 },
+    { after: 0 },
   )
   const seen = updates(channel)
   await join(channel)
@@ -492,7 +483,7 @@ test("a fresh reader the server will not give is logged, and the read fails and 
   const channel = socket.channel(
     name,
     { stream: "durable-streams-expiring", not_durable: true },
-    { durable: true, after: 0 },
+    { after: 0 },
   )
   await join(channel)
   await waitFor(
@@ -505,11 +496,11 @@ test("with the server's memory as the store, a channel gets what was published w
   const topic = durableTopic("memory")
   const socket = openSocket("/socket", fast)
   socket.connect()
-  const channel = socket.channel(topic, { stream: "memory" }, { durable: true, after: 0 })
+  const channel = socket.channel(topic, { stream: "memory" }, { after: 0 })
   const seen = updates(channel)
   expect(await joinedReader(channel)).toEqual({
     type: "phoenix",
-    last: 1,
+    last: 0,
     epoch: expect.any(String),
   })
   await publish(channel, "one")
