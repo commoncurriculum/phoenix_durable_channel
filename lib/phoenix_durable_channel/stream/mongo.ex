@@ -13,6 +13,8 @@ if Code.ensure_loaded?(Mongo) do
 
     @doc false
     def start_link do
+      Keyword.validate!(config(), [:repo, :url, :messages])
+
       started =
         case connection() do
           {:repo, _repo} -> []
@@ -80,7 +82,7 @@ if Code.ensure_loaded?(Mongo) do
         topic: topic,
         number: number,
         event: event,
-        payload: Jason.encode!(payload),
+        payload: payload,
         received: received
       }
 
@@ -100,7 +102,7 @@ if Code.ensure_loaded?(Mongo) do
         limit: limit
       )
       |> Enum.map(fn document ->
-        {document["number"], document["event"], Jason.decode!(document["payload"])}
+        {document["number"], document["event"], document["payload"]}
       end)
     end
 
@@ -143,9 +145,7 @@ if Code.ensure_loaded?(Mongo) do
     end
 
     defp connection do
-      case config()
-           |> Keyword.validate!([:repo, :url, :messages])
-           |> Keyword.take([:repo, :url]) do
+      case Keyword.take(config(), [:repo, :url]) do
         [repo: repo] -> {:repo, repo}
         [url: url] -> {:url, url}
         _neither_or_both -> raise ArgumentError, "give the Mongo store either a repo or a url"

@@ -142,8 +142,10 @@ if Code.ensure_loaded?(S2) do
           {record.seq_num + 1, event, payload}
         end
 
-      if length(records) == limit and length(messages) < limit,
-        do: messages ++ read(topic, number + limit, limit - length(messages)),
+      missing = limit - length(messages)
+
+      if missing > 0 and length(records) == limit,
+        do: messages ++ read(topic, number + limit, missing),
         else: messages
     end
 

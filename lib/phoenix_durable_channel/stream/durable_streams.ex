@@ -17,7 +17,16 @@ if Code.ensure_loaded?(Req) do
        %{
          channels: %{},
          topics: %{},
-         keep_offsets_for: Keyword.get(config(), :keep_offsets_for, :timer.minutes(5))
+         keep_offsets_for:
+           config()
+           |> Keyword.validate!([
+             :url,
+             :reader_url,
+             :project,
+             :signing_secret,
+             keep_offsets_for: :timer.minutes(5)
+           ])
+           |> Keyword.fetch!(:keep_offsets_for)
        }}
     end
 

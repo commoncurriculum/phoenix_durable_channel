@@ -124,7 +124,7 @@ children = [
 ]
 ```
 
-The store keeps each payload as JSON text, so its size is the size `max_payload_bytes/0` counts. Its indexes are unique on `{topic, number}`: two nodes appending at once take the same next number, and the index refuses the second, which takes the one after.
+Its indexes are unique on `{topic, number}`: two nodes appending at once take the same next number, and the index refuses the second, which takes the one after.
 
 If your app already reaches MongoDB through an Ecto repo on `Mongo.Ecto` (`mongodb_ecto`), give the repo in place of `url`, and start the repo before the store. The store then uses the repo's MongoDB connection pool, though not the repo's default options or its Ecto telemetry:
 
@@ -329,7 +329,16 @@ Both directions are one list: the topic's stream.
 
 ## Stores
 
-One behaviour, `PhoenixDurableChannel.Stream`: `child_spec/1` starts what the store needs; `max_payload_bytes/0` is the largest payload it always takes; `append/4` numbers and keeps a message with the count of the client's pushes handled; `read/3` returns a topic's messages after a number, the channel's `phx_reply` records among them, oldest first, as `{number, event, payload}` with the payload decoded from JSON, so string keys from every store; it takes a topic, not a socket, so a process with no channel can read any topic: the limit of them, or fewer only where the stream ends, passing the store's own records such as S2's fences, and none for a topic nothing wrote to (Durable Streams offsets can't be found by number, so its `read/3` reads the stream from the start); `received/1` reads that count from the last message that has one; `count/3` appends the join's count record at `last + 1` and returns its number, or `:moved` when something already took it; `reader/1` is how the client reads them, pushed after the join as `phx_reader`, so the client needs no configuration of its own; and `read_token/1`, optional, makes the token a store read with, which the channel puts in the reader only when the client needs one.
+One behaviour, `PhoenixDurableChannel.Stream`:
+
+- `child_spec/1` starts what the store needs, from the store's config.
+- `max_payload_bytes/0` is the largest payload it always takes.
+- `append/4` numbers and keeps a message with the count of the client's pushes handled.
+- `read/3` returns a topic's messages after a number, oldest first, as `{number, event, payload}`, the channel's `phx_reply` records among them, with string keys from every store. It takes a topic, not a socket, so a process with no channel can read any topic. It returns the limit of them, or fewer only where the stream ends, passing the store's own records such as S2's fences, and none for a topic nothing wrote to. Durable Streams offsets can't be found by number, so its `read/3` reads the stream from the start.
+- `received/1` reads that count from the last message that has one.
+- `count/3` appends the join's count record at `last + 1` and returns its number, or `:moved` when something already took it.
+- `reader/1` is how the client reads them, pushed after the join as `phx_reader`, so the client needs no configuration of its own.
+- `read_token/1`, optional, makes the token a store read with, which the channel puts in the reader only when the client needs one.
 
 | Store            | Where                                                                                               | `phx_reader`                                          |
 | ---------------- | --------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
