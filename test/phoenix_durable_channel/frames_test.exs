@@ -7,9 +7,27 @@ defmodule PhoenixDurableChannel.FramesTest do
   import Phoenix.ChannelTest
   import PhoenixDurableChannel.Test
 
-  alias Phoenix.Socket.{Message, Reply}
+  alias Phoenix.Socket.Message
   alias Phoenix.Socket.V2.JSONSerializer
   alias PhoenixDurableChannel.Serializer
+
+  property "a durable push is Phoenix's V2 frame with its number and epoch after the payload" do
+    check all(
+            payload <- map_of(string(:alphanumeric, max_length: 4), json(), max_length: 3),
+            number <- positive_integer(),
+            epoch <- string(:alphanumeric, min_length: 1, max_length: 12),
+            max_runs: 300
+          ) do
+      message = %Message{join_ref: "1", ref: nil, topic: "t", event: "news", payload: payload}
+
+      {:socket_push, :text, plain} = JSONSerializer.encode!(message)
+
+      {:socket_push, :text, durable} =
+        Serializer.encode!(%{message | payload: {:durable, number, epoch, payload}})
+
+      assert Jason.decode!(durable) == Jason.decode!(plain) ++ [number, epoch]
+    end
+  end
 
   property "a text frame decodes as Phoenix's V2 serializer decodes it, but for a sixth slot's number" do
     check all(frame <- json(), max_runs: 500) do
@@ -31,43 +49,36 @@ defmodule PhoenixDurableChannel.FramesTest do
     end
   end
 
-  property "the server runs only the next number, counts only what it ran, and answers every other frame" do
+  property "the server runs only the next number and answers every other frame" do
     check all(
             numbers <- list_of(one_of([constant(:next), integer(-2..6), json()]), max_length: 12),
             max_runs: 100
           ) do
       socket = durable_join()
 
-      expected =
-        Enum.reduce(numbers, 0, fn number, received ->
-          number = if number == :next, do: received + 1, else: number
-          raw = Jason.encode!([socket.join_ref, "1", socket.topic, "run", %{}, number])
-          message = Serializer.decode!(raw, opcode: :text)
-          ref = push(socket, message.event, message.payload)
+      Enum.reduce(numbers, 1, fn number, next ->
+        number = if number == :next, do: next, else: number
+        raw = Jason.encode!([socket.join_ref, "1", socket.topic, "run", %{}, number])
+        message = Serializer.decode!(raw, opcode: :text)
+        ref = push(socket, message.event, message.payload)
 
-          case number do
-            number when is_integer(number) and number == received + 1 ->
-              assert_receive {:ran, ^number}
-              assert_push("phx_reply", {:durable, _, _, %{number: ^number, status: :ok}})
-              number
+        case number do
+          ^next ->
+            assert_receive {:ran, %{}}
+            assert_reply(ref, :ok, %{})
+            next + 1
 
-            number when is_integer(number) and number > received + 1 ->
-              assert_reply(ref, :error, %{phx_not_taken: "out_of_order"})
-              received
+          number when is_integer(number) and number > 0 ->
+            assert_reply(ref, :error, %{phx_not_taken: "out_of_order"})
+            next
 
-            number when is_integer(number) and number >= 1 ->
-              assert received(socket) == received
-              received
+          _invalid ->
+            assert_reply(ref, :error, %{reason: "invalid"})
+            next
+        end
+      end)
 
-            _invalid ->
-              assert_reply(ref, :error, %{reason: "invalid"})
-              received
-          end
-        end)
-
-      assert received(socket) == expected
-      refute_received {:ran, _number}
-      refute_received %Reply{}
+      refute_received {:ran, _payload}
     end
   end
 

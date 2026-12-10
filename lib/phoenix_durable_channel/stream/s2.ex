@@ -2,8 +2,6 @@ if Code.ensure_loaded?(S2) do
   defmodule PhoenixDurableChannel.Stream.S2 do
     @behaviour PhoenixDurableChannel.Stream
 
-    @first_page 16
-    @largest_page 1000
     @largest_record 1_048_576
     @envelope 65_536
 
@@ -19,12 +17,10 @@ if Code.ensure_loaded?(S2) do
     def max_payload_bytes, do: @largest_record - @envelope
 
     @impl PhoenixDurableChannel.Stream
-    def append(socket, event, payload, received) do
-      record = %S2.V1.AppendRecord{
-        body: Jason.encode!(%{event: event, payload: payload, received: received})
-      }
+    def append(socket, event, payload) do
+      record = %S2.V1.AppendRecord{body: Jason.encode!(%{event: event, payload: payload})}
 
-      case S2.append(__MODULE__, socket.topic, [record], fence(socket)) do
+      case S2.append(__MODULE__, socket.topic, [record], fencing(socket)) do
         {:ok, %S2.V1.AppendAck{end: %S2.V1.StreamPosition{seq_num: number}}} ->
           number
 
@@ -33,30 +29,19 @@ if Code.ensure_loaded?(S2) do
       end
     end
 
-    defp fence(%{assigns: %{phx_fence: fence}}), do: [fencing_token: fence]
-    defp fence(_socket), do: []
+    defp fencing(%{assigns: %{phx_fence: fence}}), do: [fencing_token: fence]
+    defp fencing(_socket), do: []
 
     @impl PhoenixDurableChannel.Stream
-    def count(socket, last, received) do
-      records = [
-        %S2.V1.AppendRecord{
-          headers: [%S2.V1.Header{name: "", value: "fence"}],
-          body: socket.assigns.phx_fence
-        },
-        %S2.V1.AppendRecord{
-          body:
-            Jason.encode!(%{
-              event: "phx_reply",
-              payload: %{received: received},
-              received: received
-            })
-        }
-      ]
+    def fence(socket) do
+      record = %S2.V1.AppendRecord{
+        headers: [%S2.V1.Header{name: "", value: "fence"}],
+        body: socket.assigns.phx_fence
+      }
 
-      case S2.append(__MODULE__, socket.topic, records, match_seq_num: last) do
-        {:ok, %S2.V1.AppendAck{end: %S2.V1.StreamPosition{seq_num: number}}} -> number
-        {:error, %S2.Error{code: "seq_num_mismatch"}} -> :moved
-        {:error, error} -> raise "S2 refused the count of #{socket.topic}: #{inspect(error)}"
+      case S2.append(__MODULE__, socket.topic, [record]) do
+        {:ok, %S2.V1.AppendAck{}} -> :ok
+        {:error, error} -> raise "S2 refused the fence of #{socket.topic}: #{inspect(error)}"
       end
     end
 
@@ -107,30 +92,6 @@ if Code.ensure_loaded?(S2) do
     end
 
     @impl PhoenixDurableChannel.Stream
-    def received(socket), do: received(socket.topic, last(socket.topic), @first_page)
-
-    defp received(_stream, 0, _page), do: 0
-
-    defp received(stream, before, page) do
-      start = max(before - page, 0)
-
-      counts =
-        stream
-        |> records(start, before)
-        |> Enum.flat_map(fn record ->
-          case Jason.decode(record.body) do
-            {:ok, %{"received" => received}} when is_integer(received) -> [received]
-            _no_count -> []
-          end
-        end)
-
-      case List.last(counts) do
-        nil -> received(stream, start, min(page * 2, @largest_page))
-        received -> received
-      end
-    end
-
-    @impl PhoenixDurableChannel.Stream
     def read(topic, number, limit) do
       case S2.read(__MODULE__, topic, seq_num: number, count: limit, clamp: true) do
         {:ok, %S2.V1.ReadBatch{records: []}} ->
@@ -154,21 +115,6 @@ if Code.ensure_loaded?(S2) do
 
         {:error, error} ->
           raise "S2 refused a read of #{topic}: #{inspect(error)}"
-      end
-    end
-
-    defp records(stream, from, before) do
-      case S2.read(__MODULE__, stream, seq_num: from, count: before - from, clamp: true) do
-        {:ok, %S2.V1.ReadBatch{records: []}} ->
-          []
-
-        {:ok, %S2.V1.ReadBatch{records: records}} ->
-          next = List.last(records).seq_num + 1
-          read = Enum.filter(records, fn record -> record.seq_num < before end)
-          if next < before, do: read ++ records(stream, next, before), else: read
-
-        {:error, error} ->
-          raise "S2 refused a read of #{stream}: #{inspect(error)}"
       end
     end
 

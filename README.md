@@ -1,6 +1,6 @@
 # phoenix_durable_channel
 
-Phoenix Channels where a message you mark durable is not lost while your store keeps it. Each durable message is numbered, kept in a store you choose (MongoDB, S2 or Durable Objects), and delivered once and in order, in both directions, across reconnects, node failures and deploys. Every other message is plain Phoenix.
+Phoenix Channels where no push is lost to a dropped connection and no server message you mark durable is lost while your store keeps it. Each server message pushed with `push_durable/3` is numbered, kept in a store you choose (MongoDB, S2 or Durable Objects), and delivered once and in order across reconnects, node failures and deploys. Each client push is sent again, in order, until the server answers it. Every other message is plain Phoenix.
 
 - **Why:** Phoenix Channels deliver at most once. A push in flight when a connection drops, a node dies or a deploy restarts a pod is gone, and phoenix.js answers it `"timeout"` with no way to know whether the server ran it. Apps patch around this with their own sequence numbers, resend loops and "request the lost one" events. This library does that once, under the protocol, for the messages that need it.
 - **What you change:** the client is a drop-in for phoenix.js (`import { Socket } from "phoenix_durable_channel"` instead of `"phoenix"`). The server is your existing `Phoenix.Channel` with one more `use` line and one serializer in your endpoint. Messages you don't mark durable cost nothing extra.
@@ -80,7 +80,7 @@ A durable message carries its number in a sixth slot of Phoenix's V2 JSON frame,
 
 ### 2b. Pick a store, configure it and start it
 
-The store keeps one list per topic, the **stream**: the server's durable messages and the answers to the client's durable pushes, in one numbering, so the client reads what it missed of both the same way. Every message a durable channel appends also carries how many of the client's pushes the server had handled then, so the last message with that count says where the client's pushes got to. Each durable join also appends a count record, a `phx_reply` `{received}`, at the number after the stream's last, and only if nothing landed since it read that last, reading again when something did: so an answer still on its way from a process the join replaced either lands before it and is counted, or is refused.
+The store keeps one list per topic, the **stream**: the server's durable messages, the ones `push_durable/3` sends, numbered in order. Answers to the client's pushes are plain replies and are not kept.
 
 Name the store once, in config:
 
@@ -105,7 +105,7 @@ children = [MyApp.Repo, PhoenixDurableChannel.Stream.configured(), MyAppWeb.Endp
 
 `Memory` keeps the last `kept` messages of each topic (1000 by default) and forgets a topic no channel has once it goes `forget_after` milliseconds untouched (an hour by default), both set in its config.
 
-`max_payload_bytes/0` is the largest JSON-encoded payload, of a `push_durable/3` or of a durable push's answer, that the store always takes: the store's own limit on one record (a MongoDB document, an S2 record), less 64 KiB for the topic, the event and the rest of the message around the payload. Durable Streams on `wrangler dev` refuses a message of 1.9 MB with a 500, so its limit is the 1 MiB the tests show it takes. A channel that can push more checks against it and sends something smaller instead, such as a page of the payload or a note to fetch it. `Memory` has no limit: `:infinity` sorts above every integer, so `bytes <= max_payload_bytes()` holds for it.
+`max_payload_bytes/0` is the largest JSON-encoded payload of a `push_durable/3` that the store always takes: the store's own limit on one record (a MongoDB document, an S2 record), less 64 KiB for the topic, the event and the rest of the message around the payload. Durable Streams on `wrangler dev` refuses a message of 1.9 MB with a 500, so its limit is the 1 MiB the tests show it takes. A channel that can push more checks against it and sends something smaller instead, such as a page of the payload or a note to fetch it. `Memory` has no limit: `:infinity` sorts above every integer, so `bytes <= max_payload_bytes()` holds for it.
 
 With MongoDB, in `config/runtime.exs`:
 
@@ -124,7 +124,7 @@ children = [
 ]
 ```
 
-Any other key in that config, such as `pool_size`, goes to `Mongo.start_link/1`. The store keeps each payload as JSON text, so the bytes it keeps are the bytes `max_payload_bytes/0` counts; a BSON document of the same payload can be several times larger. Its indexes are unique on `{topic, number}`: two nodes appending at once take the same next number, and the index refuses the second, which takes the one after.
+Any other key in that config, such as `pool_size`, goes to `Mongo.start_link/1`. The store keeps each payload as JSON text, so the bytes it keeps are the bytes `max_payload_bytes/0` counts; a BSON document of the same payload can be several times larger. Its index is unique on `{topic, number}`: two nodes appending at once take the same next number, and the index refuses the second, which takes the one after.
 
 If your app already reaches MongoDB through an Ecto repo on `Mongo.Ecto` (`mongodb_ecto`), give the repo in place of `url`, and start the repo before the store. The store then uses the repo's MongoDB connection pool, though not the repo's default options or its Ecto telemetry:
 
@@ -161,7 +161,7 @@ children = [
 
 It starts an `S2` client from this config, named `PhoenixDurableChannel.Stream.S2`, so any other `S2.start_link/1` option, such as `pool_size`, goes in the same config.
 
-The library never creates a stream, so make the basin with `create_stream_on_append` and `create_stream_on_read` on. On a basin without them every durable join fails, because the topic's stream is not found.
+The library never creates a stream, so make the basin with `create_stream_on_append` and `create_stream_on_read` on. On a basin without them every durable join fails, because the topic's stream is not found: each durable join appends a fence to it.
 
 With Durable Streams on Durable Objects, in `config/runtime.exs`:
 
@@ -178,11 +178,11 @@ and in `lib/my_app/application.ex`:
 children = [PhoenixDurableChannel.Stream.DurableStreams, MyAppWeb.Endpoint]
 ```
 
-Each node keeps where it read each topic's stream to, with its last number and handled count, while a channel has the topic and for `keep_offsets_for` (five minutes by default; set `keep_offsets_for:` in its config, in milliseconds) after the topic's last channel leaves. So a reconnect to the same node does not read the stream again from the start. Forgetting drops only this cache, never the stream.
+Each node keeps where it read each topic's stream to, with its last number, while a channel has the topic and for `keep_offsets_for` (five minutes by default; set `keep_offsets_for:` in its config, in milliseconds) after the topic's last channel leaves. So a reconnect to the same node does not read the stream again from the start. Forgetting drops only this cache, never the stream.
 
 ### 2c. The channel: one `use` line
 
-A durable channel's topic names **one client**, such as one page load: the stream counts that client's pushes, and a durable join makes its process the topic's only one. So the room's messages reach each client on the client's own topic. In `lib/my_app_web/user_socket.ex`:
+A durable channel's topic names **one client**, such as one page load: a durable join makes its process the topic's only one, so the client's pushes run in one process, in order. So the room's messages reach each client on the client's own topic. In `lib/my_app_web/user_socket.ex`:
 
 ```elixir
 channel "client:*", MyAppWeb.ClientChannel
@@ -221,20 +221,20 @@ defmodule MyAppWeb.ClientChannel do
 end
 ```
 
-- `handle_in("new_msg", ...)` is the client's durable push. It runs once and in order, and its reply goes to the topic's stream, so the client gets it however often the connection drops. `{:retry, :database_down, socket}` makes the client send it again, in order, after a backoff.
+- `handle_in("new_msg", ...)` gets the client's pushes in the order the client made them. Its reply is a plain Phoenix reply. A push whose reply is lost with the connection is sent again after the rejoin and runs again. `{:retry, :database_down, socket}` makes the client send it again, with the ones after it, in order, after a backoff.
 - `handle_info` makes the room's messages durable to this client: numbered, kept, and read again after a drop.
 - `use PhoenixDurableChannel.Channel` comes after `use Phoenix.Channel`. It wraps your `join/3`, `handle_in/3` and `handle_info/2`; your functions stay as they are.
 - `push/3` stays fire and forget. `push_durable/3` is the durable one.
-- `handle_in/3` sees a durable message's plain payload, and `socket.assigns.phx_number` is its number. It answers with what Phoenix allows (`{:reply, reply, socket}`, `{:noreply, socket}` and `{:noreply, socket, timeout | :hibernate}` meaning `:ok`, `{:stop, reason, reply, socket}`, `{:stop, reason, socket}` meaning `:ok`), or `{:retry, reason, socket}` for a message it can't take now; a plain push answered `{:retry, reason, socket}` gets `{:error, %{phx_not_taken: reason}}`, so one handler serves both. A stop's reply goes to the stream before the process stops. A handler that raises answers `{:error, %{reason: "crashed"}}` over the channel and is not counted, so if that answer is lost with the connection the client sends the push again and it runs again.
-- **A handler must be safe to run twice.** A message runs once unless its process dies between running it and appending its reply; then the client's resend runs it again. An append still on its way to the store from a process a newer join killed is counted when it lands before the join's count record and refused when it comes after: S2 refuses it by the join's fencing token, Mongo and Durable Streams because the count record took its number. On Mongo and Durable Streams a replaced process that is still running, as one cut off from the cluster can be, can append after the count record, and the next join counts from what it appended.
+- `handle_in/3` sees a push's plain payload. It answers with what Phoenix allows (`{:reply, reply, socket}`, `{:noreply, socket}` and `{:noreply, socket, timeout | :hibernate}` meaning `:ok`, `{:stop, reason, reply, socket}`, `{:stop, reason, socket}` meaning `:ok`), or `{:retry, reason, socket}` for a push it can't take now; a push on a plain channel answered `{:retry, reason, socket}` gets `{:error, %{phx_not_taken: reason}}`, so one handler serves both. A handler that raises answers `{:error, %{reason: "crashed"}}` and the channel goes on.
+- **A handler must be safe to run twice.** A push runs once unless its reply is lost: the connection drops after the server ran it and before the reply reached the client. The client then sends it again after the rejoin, and it runs again.
 - `stream:` is read on every call, so it can come from runtime config. Define `durable_stream/1` to pick per socket.
 - Only what was appended is kept. Above, a broadcast while no process of the client's channel is subscribed (the client is offline) is not appended, so the client reloads the room after a rejoin, as it would today.
 
 ### 2d. The client: open the channel
 
-The client turns nothing on: the server decides. It joins every channel with `phx_durable: true`. A channel whose server answers the join with `phx_durable: true` is durable, and every push on it is a durable push, except Phoenix's own `phx_` events and binary payloads, which go as plain pushes. A channel whose server answers without it is a plain Phoenix channel.
+The client turns nothing on: the server decides. It joins every channel with `phx_durable: true`. A channel whose server answers the join with `phx_durable: true` is durable: every push on it is numbered and sent again until the server answers it, except Phoenix's own `phx_` events and binary payloads, which go as plain pushes. A channel whose server answers without it is a plain Phoenix channel.
 
-The `id` is one per page load. A durable push is answered `"ok"` or `"error"` exactly once, `channel.on` gets each durable message once and in order, and `channel.log?.status.pending` counts the durable pushes not answered yet (`channel.log` is `null` until the server answers the join durable).
+The `id` is one per page load. A push is answered `"ok"` or `"error"` exactly once, and `channel.on` gets each durable message once and in order.
 
 ```ts
 const id = crypto.randomUUID()
@@ -247,14 +247,13 @@ channel
   .receive("error", ({ reason }) => {})
 
 channel.on("new_msg", (message) => {})
-channel.log?.status.pending
 ```
 
-A durable push is answered `"timeout"` only when its channel is closed (`channel.leave()`); a dropped connection is not an answer. It waits, and goes again after the rejoin.
+A push on a durable channel is answered `"timeout"` only when its channel is closed (`channel.leave()`); a dropped connection is not an answer. It waits, and goes again after the rejoin.
 
 ### 2e. Deploying it
 
-- **Pages still on phoenix.js keep working.** They speak V2 frames without a sixth slot, which the serializer reads as before, and channels they join without `phx_durable` behave as plain Phoenix channels: `push_durable/3` still appends to the stream, with no count, and pushes the message to them as a plain push. So do clients on Phoenix's V1 serializer.
+- **Pages still on phoenix.js keep working.** They speak V2 frames without a sixth slot, which the serializer reads as before, and channels they join without `phx_durable` behave as plain Phoenix channels: `push_durable/3` still appends to the stream and pushes the message to them as a plain push. So do clients on Phoenix's V1 serializer.
 - **A new page on a plain Phoenix channel is a plain Phoenix client.** A server without this library, or a channel without `use PhoenixDurableChannel.Channel`, answers the join without `phx_durable: true`, and the channel's pushes are plain pushes. Its join params carry the extra `phx_durable: true`.
 
 ## Differences from phoenix.js 1.7
@@ -314,31 +313,23 @@ const socket = new Socket("/socket", {
 - `shouldTraceMessage({ topic, event, payload, parent })` decides whether an incoming message gets that span; `parent` is the span context in its `meta`, if any. Without it, every message does. The one above traces only messages the server sent as part of a trace; `({ event }) => !event.startsWith("presence_")` would leave out presence.
 - `context({ topic, pattern, event, payload })` returns the context the handlers of a message `shouldTraceMessage` leaves out run in, such as one holding a span the app starts for the work the message causes. Without it, they run in the active context.
 - `topicPattern(topic)` gives the span's name and `messaging.destination.template`, the general form of the topic that many topics share, like the topic pattern a Phoenix socket routes with `channel "room:*", RoomChannel`. Without it, everything after the first `:` becomes `*`, so `room:lobby` gives `process room:*`.
-- The library's own pushes (`phx_join`, `phx_sync`, `phx_read`, …) carry no context, and the events the client raises itself (`phx_error`, `phx_close`, `phx_skipped`) run outside any span and never reach `shouldTraceMessage`.
+- The library's own pushes (`phx_join`, `phx_read`, `phx_reader`, …) carry no context, and the events the client raises itself (`phx_error`, `phx_close`, `phx_skipped`) run outside any span and never reach `shouldTraceMessage`.
 
 On the server, a wrapper that reads the context from `handle_in/3`'s payload, such as a channel instrumentation, goes before `use PhoenixDurableChannel.Channel`. The `use` that comes last wraps the others, so the durable channel then hands the wrapper a durable message's plain payload.
 
 ## How durable messages work
 
-On the wire, a durable message's number is a sixth element of the V2 frame, `[join_ref, ref, topic, event, payload, number]`, and one the server pushes adds its epoch as a seventh. The client joins every channel with `phx_durable: true`. The server channel assigns `phx_durable` and adds `phx_durable: true` to the join reply, so the client knows the server speaks durable messages. On a channel joined without it, `phx_sync`, `phx_read`, `phx_reader` and any numbered frame are answered `{:error, %{reason: "invalid"}}`, as is a numbered frame whose number is not a positive integer, a `phx_read` with an `after` that is not a number of 0 or more, or on a stream that is not read through the channel.
+On the wire, a durable message's number is a sixth element of the V2 frame, `[join_ref, ref, topic, event, payload, number]`, and one the server pushes adds its epoch as a seventh. The client joins every channel with `phx_durable: true`. The server channel assigns `phx_durable` and adds `phx_durable: true` to the join reply, so the client knows the server speaks durable messages. On a channel joined without it, `phx_read`, `phx_reader` and any numbered frame are answered `{:error, %{reason: "invalid"}}`, as is a numbered frame whose number is not a positive integer, a `phx_read` with an `after` that is not a number of 0 or more, or on a stream that is not read through the channel.
 
-Both directions are one list: the topic's stream.
+**The client's pushes:**
 
-**The client's durable pushes:**
-
-- After every join the client sends `phx_sync`, and the server replies `{received, reader}`: how many of the client's pushes it has handled, from the stream's last message with a count, and a `phx_reader` read after it.
-- The server reads `received` once, at the join, and counts on from it in the channel's assigns: the join makes its process the only one taking the client's pushes. A stream reset while the process runs changes nothing until the next join, which reads it again.
-- The client numbers its pushes on from there and sends them in order. The server runs push n and appends its answer, a `phx_reply` message `{number, status, response}`, with `received` n in the same append, so the count and the answer are written together, as Kafka Streams commits its input offset with its output. The client reads the answer like any other durable message.
-- After a rejoin the client keeps waiting on the pushes at or below `received`, whose answers are in the stream, and numbers the rest on from `received` + 1 and sends them again. A push numbered at or below the count is not run again.
-- Every answer counted in `received` is at or before the sync reply's `last`. Once the client has read to that `last`, a push at or below `received` still waiting lost its answer, when the store forgot it: it is answered `{:error, %{reason: "reply_lost"}}`.
-- A read that skips messages the store no longer has makes the client sync again, so an answer skipped while joined is answered `reply_lost` the same way.
-- `phx_reply` is the event of an answer: `push_durable/3` raises `ArgumentError` for it, and a `phx_reply` in the stream that is neither an answer nor a count record is logged through the socket's `logger` and passed.
-- A push is answered only as far as the client reads: on a type the client has no reader for, or while its reader backs off, it waits until its channel closes.
-- A stop's answer is also sent to the client as a plain reply, since a read from the store's own protocol stops with the channel. The client takes whichever arrives first.
-- A push the server can't take now (`{:retry, reason, socket}`) is sent again, with the ones after it, after a backoff.
-- On `S2` and `DurableStreams` an answer comes through the store's own read, so it waits for the store's append and the client's read, and a page with more reads open to one HTTP/1.1 host than the browser allows at once (six in Chrome) gets no answers on the rest. Serve the store over HTTP/2.
+- Each join numbers the client's pushes from 1. The client numbers the pushes it holds in the order they were made and sends them all at once; the server's channel process keeps the next number it will run, starting at 1 on every join and kept nowhere else.
+- The server runs push n only when n is its next number, answers it with a plain Phoenix reply, and moves on to n + 1. Any other number is answered `phx_not_taken` `"out_of_order"` and not run.
+- A push answered `{:retry, reason, socket}` does not use up its number, so the pushes after it are answered `out_of_order`. The client sends them all again, in order, after a backoff.
+- A push still waiting when the connection drops is sent again after the rejoin, numbered from 1 with the rest. If the server had run it and the reply was lost, it runs again: delivery is at least once.
+- A crash in a handler is answered `{:error, %{reason: "crashed"}}` and the push counts as run, so the ones after it go on.
 - A durable join replaces the topic's process from an earlier connection, after that process has run what it had already received, so two processes never run the client's pushes at once. The replaced process sends its client `phx_error`, so a client still on that join rejoins and sends again what crossed it (Phoenix answers those "unmatched topic"): the join that replaced it can be a late one from a connection the client already gave up on.
-- Two clients joined on one topic at once would take it from each other in turn, and each would take the other's answers as its own, since answers are matched by number. A reload is a new client, numbering from 1.
+- `push_durable/3` raises `ArgumentError` for `phx_reply`, since a phoenix.js client would take that push for a reply.
 
 **The server's durable messages:**
 
@@ -353,16 +344,15 @@ One behaviour, `PhoenixDurableChannel.Stream`:
 
 - `child_spec/1` starts what the store needs, from the store's config.
 - `max_payload_bytes/0` is the largest payload it always takes.
-- `append/4` numbers and keeps a message with the count of the client's pushes handled.
-- `read/3` returns a topic's messages after a number, oldest first, as `{number, event, payload}`, the channel's `phx_reply` records among them, with string keys from every store. It takes a topic, not a socket, so a process with no channel can read any topic. It returns the limit of them, or fewer only where the stream ends, passing the store's own records such as S2's fences, and none for a topic nothing wrote to. Durable Streams offsets can't be found by number, so its `read/3` reads the stream from the start.
-- `received/1` reads that count from the last message that has one.
-- `count/3` appends the join's count record at `last + 1` and returns its number, or `:moved` when something already took it.
+- `append/3` numbers and keeps a message and returns its number.
+- `read/3` returns a topic's messages after a number, oldest first, as `{number, event, payload}`, with string keys from every store. It takes a topic, not a socket, so a process with no channel can read any topic. It returns the limit of them, or fewer only where the stream ends, passing the store's own records such as S2's fences, and none for a topic nothing wrote to. Durable Streams offsets can't be found by number, so its `read/3` reads the stream from the start.
+- `fence/1`, optional, runs on each durable join, before any append of that join's process. S2's appends a fence so a process the join replaced can append no more.
 - `reader/1` is how the client reads them, pushed after the join as `phx_reader`, so the client needs no configuration of its own.
 - `read_token/1`, optional, makes the token a store read with, which the channel puts in the reader only when the client needs one.
 
 | Store            | Where                                                                                               | `phx_reader`                                          |
 | ---------------- | --------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
-| `Mongo`          | documents in one collection, unique on `{topic, number}`, and indexed on it where they have a count | `{type: "phoenix", last, epoch}`                      |
+| `Mongo`          | documents in one collection, unique on `{topic, number}`                                            | `{type: "phoenix", last, epoch}`                      |
 | `S2`             | an S2 stream per topic                                                                              | `{type: "s2", endpoint, basin, stream, token, last}`  |
 | `DurableStreams` | a Durable Streams stream per topic                                                                  | `{type: "durable-streams", url, token, last, offset}` |
 | `Memory`         | the node's memory; each node's own numbering (an epoch), lost on restart                            | `{type: "phoenix", last, epoch}`                      |
@@ -379,10 +369,10 @@ Every stream says how its messages reach the client with `delivery/0`. One that 
 **Read from the store's own protocol** (`S2`, `DurableStreams`):
 
 - Each topic is one stream of the same name, and each token reads only that stream. A store that refuses the token (401 or 403) makes the client ask the channel for a fresh reader (`phx_reader`) and read again.
-- A token is made once per page, not once per join, since S2 bills each token it issues. A rejoin by a client that holds a token joins with `phx_token_held: true`, and the server pushes `phx_reader` without a `token` instead of calling `read_token/1`; a reader without a `token` means the client keeps reading with the one it holds, until the store refuses it. Only the join of a client without a token and a `phx_reader` the client asks for make one; `phx_sync` never does.
-- S2 record `seq_num` n is message n + 1. A command record, such as the trim S2 appends when a stream is deleted, takes a number but is no message: the client passes it. `received/1` reads back from the tail to the last message with a count, 16 records at first and twice as many each time after, up to 1000, reading on where S2 cuts a read short by size. A join's count record is two records, a fence with a token new to the join and then the count, appended on `match_seq_num`, and the channel's every later append carries that `fencing_token`, so each join takes two numbers.
+- A token is made once per page, not once per join, since S2 bills each token it issues. A rejoin by a client that holds a token joins with `phx_token_held: true`, and the server pushes `phx_reader` without a `token` instead of calling `read_token/1`; a reader without a `token` means the client keeps reading with the one it holds, until the store refuses it. Only the join of a client without a token and a `phx_reader` the client asks for make one.
+- S2 record `seq_num` n is message n + 1. A command record, such as the trim S2 appends when a stream is deleted, takes a number but is no message: the client passes it. Each durable join appends a fence command record with a token new to the join, so each join takes a number, and the channel's every later append carries that `fencing_token`, so S2 refuses an append from a process the join replaced.
 - Durable Streams offsets are opaque, so each message carries its number, `phx_reader` gives the offset where `last` ends, a read that fails starts again at the offset where it last got to, and the server numbers on from the stream's last with `Stream-Seq`, which the store refuses to repeat, so two nodes never write the same number.
-- A stream that is deleted and made again, or trimmed past where a client got to, is not noticed, and a deleted one counts the client's pushes from 0 again, so pushes it already ran run again: delete a topic's stream only when no client will read it again.
+- A stream that is deleted and made again, or trimmed past where a client got to, is not noticed: delete a topic's stream only when no client will read it again.
 
 **Another kind of store** needs a reader on the client, by `type`, that returns a `MessageStream`:
 
@@ -392,7 +382,7 @@ socket.channel(topic, params, {
 })
 ```
 
-`published` is the last `phx_reader` when the read starts. `refresh(signal)` asks the channel for a fresh reader, and rejects when the server will not give one or the signal aborts: fail the read after it either way (`callbacks.failed`), and the channel reads again. `callbacks.passed(number)` tells the client a number is no message, as an S2 command record is. A `MessageStream` may deliver a message again: the client drops any at or before the last one it delivered. A type the client has no reader for is logged to the console, its messages are not read, and its durable pushes are not answered until the channel closes.
+`published` is the last `phx_reader` when the read starts. `refresh(signal)` asks the channel for a fresh reader, and rejects when the server will not give one or the signal aborts: fail the read after it either way (`callbacks.failed`), and the channel reads again. `callbacks.passed(number)` tells the client a number is no message, as an S2 command record is. A `MessageStream` may deliver a message again: the client drops any at or before the last one it delivered. A type the client has no reader for is logged to the console, and its messages are not read.
 
 ## Tests
 
@@ -423,11 +413,11 @@ A [Jepsen](https://jepsen.io) test of durable messages under faults. Three Docke
 
 Faults: partitions between nodes, `kill -9`, `SIGSTOP`, and cutting a node off from the clients without closing their sockets. The checker requires, for every client:
 
-- its stream holds its pushes in the order pushed, from the first, with every acknowledged one;
+- its stream holds its pushes in the order pushed, from the first, with every acknowledged one, counting each push where it first appears;
 - it was delivered exactly its stream: every message once, in order, none missing;
 - no push was answered with an error.
 
-A push may be in the stream twice in a row, when its channel process died between running it and appending its answer; the checker counts these as `:reruns`. Results are in `jepsen/store`. It needs Docker, and Leiningen from `jepsen/mise.toml`.
+A push the server ran whose reply was lost with the connection runs again after the rejoin, with the unanswered pushes after it, so it can appear again later in the stream; the checker counts these as `:reruns`. Results are in `jepsen/store`. It needs Docker, and Leiningen from `jepsen/mise.toml`.
 
 ## Formal verification
 
@@ -435,7 +425,9 @@ A push may be in the stream twice in a row, when its channel process died betwee
 verification/check.sh
 ```
 
-TLA+ models of the socket, channel and push lifecycle, the client's durable pushes, reading the server's durable messages through the channel and from a store, the socket's push buffer, and numbering on Durable Streams. `verification/check.sh DurableMessages ChannelRead` checks only the models named, `verification/check.sh DurableMessages/as-is DurableMessages/noResend-CatchesUp` only the checks named, and `verification/check.sh --list` lists every check; CI runs each check in its own job. The XState machines are in `assets/js/phoenix_durable_channel/machines/`, one per file. ## Faults
+TLA+ models of the socket, channel and push lifecycle, the client's durable pushes, reading the server's durable messages through the channel and from a store, the socket's push buffer, and numbering on Durable Streams. `verification/check.sh DurableMessages ChannelRead` checks only the models named, `verification/check.sh DurableMessages/as-is DurableMessages/noResend-CatchesUp` only the checks named, and `verification/check.sh --list` lists every check; CI runs each check in its own job. The XState machines are in `assets/js/phoenix_durable_channel/machines/`, one per file.
+
+## Faults
 
 ```sh
 pnpm faults

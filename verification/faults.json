@@ -9,7 +9,9 @@
       "SocketBuffer.Drops"
     ],
     "jepsen": ["partition", "cut-off-clients"],
-    "tests": ["a reply lost with the connection is sent again, handled once, and answered the same"]
+    "tests": [
+      "a push whose reply was lost with the connection is sent again after the rejoin and runs again"
+    ]
   },
   {
     "fault": "connection goes silent",
@@ -20,17 +22,19 @@
   },
   {
     "fault": "channel process crashes",
-    "what": "The server's channel process dies at any step, before or after appending what it ran.",
+    "what": "The server's channel process dies at any step, before or after running a push.",
     "model": ["PhoenixDurableChannel.ServerChannelCrashes", "DurableMessages.ProcessCrashes"],
     "jepsen": ["kill"],
     "tests": ["a crashed channel errors, fails its in-flight pushes at once, and rejoins"]
   },
   {
     "fault": "handler raises",
-    "what": "The app's handle_in raises on a durable push; its crashed answer can be lost with the connection.",
+    "what": "The app's handle_in raises on a durable push; its crashed answer can be lost with the connection, and the push then runs again.",
     "model": [],
     "jepsen": [],
-    "tests": ["a handler that raises is answered crashed and the channel stays up"]
+    "tests": [
+      "a handler that raises on a numbered push is answered crashed and the channel stays up"
+    ]
   },
   {
     "fault": "handler returns any result Phoenix accepts",
@@ -38,7 +42,7 @@
     "model": [],
     "jepsen": [],
     "tests": [
-      "a durable push's handler return behaves as it does on a plain channel, answered in the stream"
+      "a numbered push's handler return behaves as on a plain channel, but is always answered"
     ]
   },
   {
@@ -48,7 +52,7 @@
     "jepsen": [],
     "tests": [
       "a text frame decodes as Phoenix's V2 serializer decodes it, but for a sixth slot's number",
-      "the server runs only the next number, counts only what it ran, and answers every other frame"
+      "the server runs only the next number and answers every other frame"
     ]
   },
   {
@@ -63,7 +67,7 @@
     "what": "The app's handle_in returns a stop.",
     "model": ["DurableMessages.ServerTakes"],
     "jepsen": [],
-    "tests": ["a durable push whose handler stops the channel is answered and recorded"]
+    "tests": ["a push whose handler stops the channel is answered"]
   },
   {
     "fault": "node killed or paused",
@@ -78,15 +82,17 @@
     "model": ["DurableMessages.ServerTellsReplaced", "PhoenixDurableChannel.OldRuns"],
     "jepsen": ["partition", "cut-off-clients"],
     "tests": [
-      "a message the old connection's process is still running when the client rejoins runs once"
+      "a push the old connection's process is still running when the client rejoins runs again after it finishes"
     ]
   },
   {
     "fault": "late append from a killed process",
-    "what": "A replaced process is killed after 5 s, but its append, already on its way, lands after the new process read the count.",
-    "model": ["DurableMessages.LateAppendLands"],
+    "what": "A replaced process is killed after 5 s, but its push_durable append, already on its way, lands after a newer join.",
+    "model": [],
     "jepsen": [],
-    "tests": []
+    "tests": [
+      "on S2 an append carrying the fencing token of a join a later join replaced is refused, and the channel goes on"
+    ]
   },
   {
     "fault": "late join from an abandoned connection",
@@ -98,29 +104,18 @@
     ]
   },
   {
-    "fault": "sync gets no answer",
-    "what": "The phx_sync reply is lost or late.",
-    "model": ["DurableMessages.SyncTimesOut"],
-    "jepsen": [],
-    "tests": [
-      "a sync with no answer is tried again; a durable push and a read die with their channel"
-    ]
-  },
-  {
     "fault": "store forgets messages",
     "what": "The store drops messages a client has not read, by retention, a size cap or a restart, at any step.",
-    "model": [
-      "DurableMessages.StoreForgets",
-      "ChannelRead.StoreForgets",
-      "StreamReader.StoreForgets"
-    ],
+    "model": ["ChannelRead.StoreForgets", "StreamReader.StoreForgets"],
     "jepsen": [],
-    "tests": ["a durable push whose answer the client skipped while joined is answered reply_lost"]
+    "tests": [
+      "a gap is fetched, and what the server no longer has is skipped, logged and told to the channel's phx_skipped"
+    ]
   },
   {
     "fault": "store numbers afresh",
     "what": "The store loses a topic's stream and numbers it from 1 again (a new epoch, a deleted stream, a reset count).",
-    "model": ["ChannelRead.StoreStartsAgain", "DurableMessages.StoreStartsAgain"],
+    "model": ["ChannelRead.StoreStartsAgain"],
     "jepsen": [],
     "tests": [
       "a store that numbers afresh while the channel stays joined is read again from its start"
@@ -129,19 +124,10 @@
   {
     "fault": "store goes back to an earlier numbering",
     "what": "The store returns to a stream it numbered before, with what it held then (a failover to an older store, a restore from backup).",
-    "model": ["DurableMessages.StoreGoesBack"],
-    "jepsen": [],
-    "tests": [
-      "a store that numbers afresh is read from its start, and one read before from where the client got to"
-    ]
-  },
-  {
-    "fault": "store read cut short",
-    "what": "A store read returns fewer records than asked, by a byte cap.",
     "model": [],
     "jepsen": [],
     "tests": [
-      "the count is read from the newest message that has one, past S2 reads cut short by size"
+      "a store that numbers afresh is read from its start, and one read before from where the client got to"
     ]
   },
   {
@@ -165,17 +151,15 @@
     "what": "The store puts records that are no message in the stream (an S2 trim or fence).",
     "model": [],
     "jepsen": [],
-    "tests": [
-      "an S2 command record at the stream's tail leaves the count where the last message put it"
-    ]
+    "tests": ["an S2 command record takes a number the reader passes on to the next message"]
   },
   {
     "fault": "other writers on the topic",
-    "what": "A plain channel or the app appends to the topic's stream with no count.",
-    "model": ["ChannelRead.OtherAppends", "DurableMessages.OtherAppends"],
+    "what": "A plain channel or the app appends to the topic's stream.",
+    "model": ["ChannelRead.OtherAppends"],
     "jepsen": [],
     "tests": [
-      "a channel joined without durable messages appends no count, so a durable join after it counts on however many it appended"
+      "a phoenix.js client, which joins without phx_durable, gets a plain channel: plain replies and each durable push as a plain push"
     ]
   },
   {

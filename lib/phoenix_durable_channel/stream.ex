@@ -11,31 +11,21 @@ defmodule PhoenixDurableChannel.Stream do
 
   @callback max_payload_bytes() :: pos_integer() | :infinity
 
-  @callback append(
-              socket :: Phoenix.Socket.t(),
-              event :: String.t(),
-              payload :: map(),
-              received :: non_neg_integer() | nil
-            ) :: pos_integer()
+  @callback append(socket :: Phoenix.Socket.t(), event :: String.t(), payload :: map()) ::
+              pos_integer()
 
   @callback read(topic :: String.t(), number :: non_neg_integer(), limit :: pos_integer()) ::
               [message()]
-
-  @callback received(socket :: Phoenix.Socket.t()) :: non_neg_integer()
-
-  @callback count(
-              socket :: Phoenix.Socket.t(),
-              last :: non_neg_integer(),
-              received :: non_neg_integer()
-            ) :: pos_integer() | :moved
 
   @callback reader(socket :: Phoenix.Socket.t()) :: reader()
 
   @callback read_token(socket :: Phoenix.Socket.t()) :: String.t() | nil
 
+  @callback fence(socket :: Phoenix.Socket.t()) :: :ok
+
   @callback delivery() :: :channel | :store
 
-  @optional_callbacks read_token: 1
+  @optional_callbacks read_token: 1, fence: 1
 
   @spec configured() :: module()
   def configured, do: Application.fetch_env!(:phoenix_durable_channel, :stream)

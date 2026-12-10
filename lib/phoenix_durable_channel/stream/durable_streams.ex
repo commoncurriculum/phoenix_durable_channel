@@ -83,15 +83,15 @@ if Code.ensure_loaded?(Req) do
     def max_payload_bytes, do: @largest_tested - @envelope
 
     @impl PhoenixDurableChannel.Stream
-    def append(socket, event, payload, received) do
+    def append(socket, event, payload) do
       topic = socket.topic
       kept = kept(topic) || refresh(topic)
       number = kept.given + 1
 
-      case post(topic, number, event, payload, received) do
+      case post(topic, number, event, payload) do
         :taken ->
           refresh(topic)
-          append(socket, event, payload, received)
+          append(socket, event, payload)
 
         :posted ->
           :ets.insert(@table, {topic, %{kept | given: number}})
@@ -99,26 +99,10 @@ if Code.ensure_loaded?(Req) do
       end
     end
 
-    @impl PhoenixDurableChannel.Stream
-    def count(socket, last, received) do
-      topic = socket.topic
-
-      case post(topic, last + 1, "phx_reply", %{received: received}, received) do
-        :taken ->
-          refresh(topic)
-          :moved
-
-        :posted ->
-          kept = kept(topic)
-          :ets.insert(@table, {topic, %{kept | given: max(kept.given, last + 1)}})
-          last + 1
-      end
-    end
-
-    defp post(topic, number, event, payload, received) do
+    defp post(topic, number, event, payload) do
       response =
         Req.post!(url(topic),
-          json: %{number: number, event: event, payload: payload, received: received},
+          json: %{number: number, event: event, payload: payload},
           headers: [
             authorization: "Bearer " <> token("write", topic),
             stream_seq: String.pad_leading(Integer.to_string(number), 20, "0")
@@ -154,7 +138,7 @@ if Code.ensure_loaded?(Req) do
             if response.status not in 200..299,
               do: raise("Durable Streams refused to create #{topic}: HTTP #{response.status}")
 
-            %{given: 0, offset: "-1", last: 0, received: 0}
+            %{given: 0, offset: "-1", last: 0}
 
           kept ->
             kept
@@ -170,11 +154,12 @@ if Code.ensure_loaded?(Req) do
         topic
         |> pages(kept.offset)
         |> Enum.reduce(kept, fn {messages, next}, kept ->
-          messages
-          |> Enum.filter(fn message -> message["number"] > kept.last end)
-          |> Enum.reduce(%{kept | offset: next}, fn message, kept ->
-            %{kept | last: message["number"], received: message["received"] || kept.received}
-          end)
+          last =
+            Enum.reduce(messages, kept.last, fn %{"number" => number}, last ->
+              max(number, last)
+            end)
+
+          %{kept | offset: next, last: last}
         end)
 
       case read do
@@ -226,12 +211,6 @@ if Code.ensure_loaded?(Req) do
           headers: [authorization: "Bearer " <> token("read", topic)],
           decode_body: false
         )
-
-    @impl PhoenixDurableChannel.Stream
-    def received(socket) do
-      GenServer.cast(__MODULE__, {:watch, socket.topic, self()})
-      refresh(socket.topic).received
-    end
 
     @impl PhoenixDurableChannel.Stream
     def delivery, do: :store

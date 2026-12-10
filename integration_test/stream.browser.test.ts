@@ -11,21 +11,19 @@ import {
 } from "../assets/js/phoenix_durable_channel/stream"
 import {
   answer,
+  durableTopic,
+  fast,
   join,
   openSocket,
   phoenixUrl,
   topic as roomTopic,
+  updates,
   waitFor,
 } from "./support/helpers"
 
 const s2Url = inject("s2Url")
 const durableStreamsUrl = inject("durableStreamsUrl")
 const basin = "phoenix-durable-channel"
-const fast = { rejoinAfterMs: () => 10, reconnectAfterMs: () => 10 }
-
-function durableTopic(name: string): string {
-  return `durable:${name}:${Math.random().toString(36).slice(2)}`
-}
 
 async function appendToS2(stream: string, bodies: Array<string>): Promise<void> {
   const response = await fetch(`${phoenixUrl.replace("ws", "http")}/s2/append`, {
@@ -41,12 +39,6 @@ async function deleteS2Stream(stream: string): Promise<void> {
     headers: { "s2-basin": basin },
   })
   expect(response.ok).toBe(true)
-}
-
-function updates(channel: Channel): Array<string> {
-  const bodies: Array<string> = []
-  channel.on("update", (payload) => bodies.push((payload as { body: string }).body))
-  return bodies
 }
 
 async function publish(channel: Channel, body: string): Promise<void> {
@@ -73,7 +65,7 @@ test("the server names S2 in its join reply, and the channel reads its durable m
     basin,
     stream: topic,
     token: null,
-    last: 3,
+    last: 2,
   })
 
   await waitFor(() => seen.length === 1)
@@ -121,9 +113,7 @@ test("a read that ends is read again, after a backoff, from the last message del
   await pause(300)
   await appendToS2(topic, [
     "the join's fence again",
-    "the join's count again",
     "one again",
-    "the publish's reply again",
     "the deletion's trim again",
     "two",
   ])
@@ -260,7 +250,7 @@ test("the server names a Durable Streams store, and a node whose next number ano
   expect(reader).toMatchObject({
     type: "durable-streams",
     url: `${durableStreamsUrl}/v1/stream/phoenix-durable-channel/${encodeURIComponent(topic)}`,
-    last: 1,
+    last: 0,
   })
   expect(reader["token"]).toEqual(expect.any(String))
 
@@ -273,19 +263,15 @@ test("the server names a Durable Streams store, and a node whose next number ano
     headers: {
       authorization: `Bearer ${await durableStreamsToken("write", topic)}`,
       "content-type": "application/json",
-      "stream-seq": "6".padStart(20, "0"),
+      "stream-seq": "3".padStart(20, "0"),
     },
     body: JSON.stringify({
-      number: 6,
+      number: 3,
       event: "update",
       payload: { body: "another node" },
     }),
   })
   expect(response.ok).toBe(true)
-  await fetch(`${phoenixUrl.replace("ws", "http")}/traces/append`, {
-    method: "POST",
-    body: JSON.stringify({ topic, number: 6 }),
-  })
   await waitFor(() => seen.length === 3)
 
   await publish(channel, "four")
@@ -383,41 +369,40 @@ test("a Durable Streams read after the last one, or after where the join said th
     read.delivered.map((message) => message.number)
 
   const first = collect(stream, 0)
-  await waitFor(() => first.reached.at(-1)?.number === 3)
+  await waitFor(() => first.reached.at(-1)?.number === 2)
   first.stop()
   expect(first.delivered).toEqual([
-    { number: 1, event: "phx_reply", payload: { received: 0 } },
-    { number: 2, event: "update", payload: { body: "one" } },
-    { number: 3, event: "update", payload: { body: "two" } },
+    { number: 1, event: "update", payload: { body: "one" } },
+    { number: 2, event: "update", payload: { body: "two" } },
   ])
 
-  const reachedThree = first.reached.at(-1)
-  expect(reachedThree).toEqual({ number: 3, offset: expect.any(String) })
-  const resumed = collect(stream, 3, reachedThree)
+  const reachedTwo = first.reached.at(-1)
+  expect(reachedTwo).toEqual({ number: 2, offset: expect.any(String) })
+  const resumed = collect(stream, 2, reachedTwo)
   await publishFromServer("three")
   await waitFor(() => resumed.delivered.length === 1)
   resumed.stop()
-  expect(numbers(resumed)).toEqual([4])
+  expect(numbers(resumed)).toEqual([3])
 
-  const fromTheStart = collect(stream, 2, reachedThree)
-  await waitFor(() => fromTheStart.delivered.length === 4)
+  const fromTheStart = collect(stream, 1, reachedTwo)
+  await waitFor(() => fromTheStart.delivered.length === 3)
   fromTheStart.stop()
-  expect(numbers(fromTheStart)).toEqual([1, 2, 3, 4])
+  expect(numbers(fromTheStart)).toEqual([1, 2, 3])
 
   const laterReader = (await answer(channel.push("phx_reader"))).response as PublishedReader
-  expect(laterReader["last"]).toBe(4)
+  expect(laterReader["last"]).toBe(3)
   const fromTheJoin = collect(
     new DurableStream({
       url: String(reader["url"]),
       token,
-      resume: { number: 4, offset: String(laterReader["offset"]) },
+      resume: { number: 3, offset: String(laterReader["offset"]) },
     }),
-    4,
+    3,
   )
   await publishFromServer("four")
   await waitFor(() => fromTheJoin.delivered.length === 1)
   fromTheJoin.stop()
-  expect(numbers(fromTheJoin)).toEqual([5])
+  expect(numbers(fromTheJoin)).toEqual([4])
 })
 
 test("a channel whose Durable Streams read fails reads again from where the store said it had reached", async () => {
@@ -515,7 +500,7 @@ test("with the server's memory as the store, a channel gets what was published w
   const seen = updates(channel)
   expect(await joinedReader(channel)).toEqual({
     type: "phoenix",
-    last: 1,
+    last: 0,
     epoch: expect.any(String),
   })
   await publish(channel, "one")

@@ -31,14 +31,7 @@ if Code.ensure_loaded?(Mongo) do
 
     @doc false
     def create_indexes do
-      indexes = [
-        [key: [topic: 1, number: 1], name: "topic_number", unique: true],
-        [
-          key: [topic: 1, number: 1],
-          name: "topic_number_counted",
-          partialFilterExpression: %{received: %{"$type" => "number"}}
-        ]
-      ]
+      indexes = [[key: [topic: 1, number: 1], name: "topic_number", unique: true]]
 
       case Mongo.create_indexes(topology(), collection(), indexes) do
         :ok -> :ignore
@@ -50,49 +43,28 @@ if Code.ensure_loaded?(Mongo) do
     def max_payload_bytes, do: @largest_document - @envelope
 
     @impl PhoenixDurableChannel.Stream
-    def append(socket, event, payload, received) do
+    def append(socket, event, payload) do
       number = last(socket.topic) + 1
 
-      case insert(socket.topic, number, event, payload, received) do
-        :ok ->
-          number
-
-        :taken ->
-          append(socket, event, payload, received)
-
-        {:error, error} ->
-          raise "Mongo refused an append to #{socket.topic}: #{Exception.message(error)}"
-      end
-    end
-
-    @impl PhoenixDurableChannel.Stream
-    def count(socket, last, received) do
-      case insert(socket.topic, last + 1, "phx_reply", %{received: received}, received) do
-        :ok ->
-          last + 1
-
-        :taken ->
-          :moved
-
-        {:error, error} ->
-          raise "Mongo refused the count of #{socket.topic}: #{Exception.message(error)}"
-      end
-    end
-
-    defp insert(topic, number, event, payload, received) do
       document = %{
-        topic: topic,
+        topic: socket.topic,
         number: number,
         event: event,
-        payload: Jason.encode!(payload),
-        received: received
+        payload: Jason.encode!(payload)
       }
 
       case Mongo.insert_one(topology(), collection(), document) do
-        {:ok, _result} -> :ok
-        {:error, %Mongo.WriteError{write_errors: [%{"code" => 11_000}]}} -> :taken
-        {:error, %Mongo.Error{code: 11_000}} -> :taken
-        {:error, error} -> {:error, error}
+        {:ok, _result} ->
+          number
+
+        {:error, %Mongo.WriteError{write_errors: [%{"code" => 11_000}]}} ->
+          append(socket, event, payload)
+
+        {:error, %Mongo.Error{code: 11_000}} ->
+          append(socket, event, payload)
+
+        {:error, error} ->
+          raise "Mongo refused an append to #{socket.topic}: #{Exception.message(error)}"
       end
     end
 
@@ -117,27 +89,15 @@ if Code.ensure_loaded?(Mongo) do
     @impl PhoenixDurableChannel.Stream
     def reader(socket), do: %{type: "phoenix", last: last(socket.topic), epoch: @epoch}
 
-    @impl PhoenixDurableChannel.Stream
-    def received(socket) do
-      case newest(%{topic: socket.topic, received: %{"$type" => "number"}}, %{received: 1}) do
-        %{"received" => received} -> received
-        nil -> 0
-      end
-    end
-
     defp last(topic) do
-      case newest(%{topic: topic}, %{number: 1}) do
+      case Mongo.find_one(topology(), collection(), %{topic: topic},
+             sort: [number: -1],
+             projection: %{number: 1}
+           ) do
         %{"number" => number} -> number
         nil -> 0
       end
     end
-
-    defp newest(filter, projection),
-      do:
-        Mongo.find_one(topology(), collection(), filter,
-          sort: [number: -1],
-          projection: projection
-        )
 
     defp topology do
       case connection() do

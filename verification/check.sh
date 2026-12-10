@@ -113,32 +113,17 @@ leaveOnlyWhenOpen ServerForgetsClosedChannel INVARIANT
 EOF
 
 check DurableMessages "  MaxPush = 2
-  MaxPublish = 0
-  MaxOthers = 0
-  Afters = {}
   MaxFaults = 1
-  MaxStops = 1
-  Reads = \"channel\"" "  MaxPush = 1
-  MaxPublish = 1
-  MaxOthers = 0
-  Afters = {}
+  MaxStops = 1" "  MaxPush = 2
   MaxFaults = 1
-  MaxStops = 0
-  Reads = \"channel\"" <<'EOF'
-noReplace HandledOnceUnlessCrashed INVARIANT
-noCountRecord AnsweredAsHandled INVARIANT
-noResend CatchesUp PROPERTY
-renumberHandled HandledOnceUnlessCrashed INVARIANT
-keepAnswered AnsweredOnce INVARIANT
-loseAtSync LostOnlyWhenForgotten INVARIANT
-noLoseUnread CatchesUp PROPERTY
-staleLast LostOnlyWhenForgotten INVARIANT
-noSyncOnSkip CatchesUp PROPERTY
-loseUnhandled LostOnlyWhenHandled INVARIANT
+  MaxStops = 0" <<'EOF'
+noReplace OneRunsAtATime INVARIANT
+noOrderCheck HandledInOrder INVARIANT
+retryAdvances HandledInOrder INVARIANT
 retryIsAnswer OnlyTakenAreAnswered INVARIANT
-unmatchedIsAnswer OnlyTakenAreAnswered INVARIANT
-staleCount HandledOnceUnlessCrashed INVARIANT
-syncBeforeReplace HandledOnceUnlessCrashed INVARIANT
+noResend CatchesUp PROPERTY
+keepTaken CatchesUp PROPERTY
+counterKept CatchesUp PROPERTY
 EOF
 
 check ChannelRead "  NodeCount = 2

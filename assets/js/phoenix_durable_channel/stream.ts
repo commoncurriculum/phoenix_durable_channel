@@ -6,7 +6,10 @@ import {
   decodeS2Batch,
   decodeS2Reader,
   decodeStreamBody,
+  type PublishedReader,
 } from "./wire"
+
+export type { PublishedReader }
 
 export interface StreamMessage {
   number: number
@@ -34,14 +37,6 @@ export interface ReadCallbacks {
   passed(number: number): void
   reached(resume: Resume): void
   failed(error: unknown): void
-}
-
-export interface PublishedReader {
-  readonly type: string
-  readonly last: number
-  readonly epoch?: string
-  readonly token?: string | null
-  readonly [key: string]: unknown
 }
 
 export type ReaderFactory = (

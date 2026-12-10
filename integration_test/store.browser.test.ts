@@ -1,17 +1,15 @@
 import { expect, test } from "vitest"
 import type { Channel } from "../assets/js/phoenix_durable_channel/channel"
-import { answer, join, openSocket, waitFor } from "./support/helpers"
+import { answer, fast, join, openSocket, updates, waitFor } from "./support/helpers"
 
-const fast = { rejoinAfterMs: () => 10, reconnectAfterMs: () => 10 }
+type Read = { messages: Array<{ number: number; event: string; payload: { body: string } }> }
 
-function updates(channel: Channel): Array<string> {
-  const bodies: Array<string> = []
-  channel.on("update", (payload) => bodies.push((payload as { body: string }).body))
-  return bodies
+async function read(channel: Channel, after: number, limit: number): Promise<Read["messages"]> {
+  return ((await answer(channel.push("read", { after, limit }))).response as Read).messages
 }
 
 test.each(["memory", "mongo", "s2", "durable-streams"])(
-  "the %s store holds the channel's messages, its replies and its count",
+  "the %s store holds the channel's messages and none of its replies; a reply lost to a drop is answered when the push runs again",
   async (store) => {
     const topic = `durable:store-${store}:${Math.random().toString(36).slice(2)}`
     const params = { stream: store }
@@ -30,7 +28,7 @@ test.each(["memory", "mongo", "s2", "durable-streams"])(
     const lost = channel.push("action", { body: "lose_reply" })
     await waitFor(() => channel.state !== "joined")
     const waiting = channel.push("action", { body: "while away" })
-    expect(await answer(lost)).toEqual({ status: "ok", response: {} })
+    expect(await answer(lost)).toEqual({ status: "ok", response: { body: "lose_reply" } })
     expect(await answer(waiting)).toEqual({
       status: "ok",
       response: { body: "while away" },
@@ -44,24 +42,15 @@ test.each(["memory", "mongo", "s2", "durable-streams"])(
     expect((await answer(channel.push("publish", { body: "after" }))).status).toBe("ok")
     await waitFor(() => seen.length === 2)
     expect(seen).toEqual(["before", "after"])
-
+    expect(
+      (await read(channel, 0, 100)).map((message) => [message.event, message.payload.body]),
+    ).toEqual([
+      ["update", "before"],
+      ["update", "after"],
+    ])
     await new Promise<void>((resolve) => socket.disconnect(resolve))
-    const again = openSocket("/socket", fast)
-    again.connect()
-    const resumed = again.channel(topic, params, { after: 2 })
-    await join(resumed)
-    expect(await answer(resumed.push("action", { body: "number" }))).toEqual({
-      status: "ok",
-      response: { number: 7 },
-    })
   },
 )
-
-type Read = { messages: Array<{ number: number; event: string; payload: { body: string } }> }
-
-async function read(channel: Channel, after: number, limit: number): Promise<Read["messages"]> {
-  return ((await answer(channel.push("read", { after, limit }))).response as Read).messages
-}
 
 test.each(["memory", "mongo", "s2", "durable-streams"])(
   "the %s store reads back the messages after a number, at most a limit of them",

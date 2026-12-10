@@ -1,23 +1,30 @@
 import type { ReplyStatus } from "./push"
 
+type ResponseFor<Ok, Failure> = {
+  ok: Ok
+  error: Failure
+  timeout: undefined
+}
+
 export class Reply<Ok = unknown, Failure = unknown> {
   private last: { status: ReplyStatus; response: unknown } | null = null
-  private readonly hooks: Array<{
-    status: ReplyStatus
-    callback: (response: never) => void
-  }> = []
+  private readonly hooks: {
+    [S in ReplyStatus]: Array<(response: ResponseFor<Ok, Failure>[S]) => void>
+  } = { ok: [], error: [], timeout: [] }
 
-  receive(status: "ok", callback: (response: Ok) => void): this
-  receive(status: "error", callback: (response: Failure) => void): this
-  receive(status: ReplyStatus, callback: (response: unknown) => void): this
-  receive(status: ReplyStatus, callback: (response: never) => void): this {
-    if (this.last?.status === status) callback(this.last.response as never)
-    this.hooks.push({ status, callback })
+  receive<S extends ReplyStatus>(
+    status: S,
+    callback: (response: ResponseFor<Ok, Failure>[S]) => void,
+  ): this {
+    this.hooks[status].push(callback)
+    if (this.last?.status === status) callback(this.last.response as ResponseFor<Ok, Failure>[S])
     return this
   }
 
   answer(status: ReplyStatus, response: unknown): void {
     this.last = { status, response }
-    for (const hook of this.hooks) if (hook.status === status) hook.callback(response as never)
+    if (status === "ok") for (const hook of this.hooks.ok) hook(response as Ok)
+    else if (status === "error") for (const hook of this.hooks.error) hook(response as Failure)
+    else for (const hook of this.hooks.timeout) hook(undefined)
   }
 }
