@@ -107,7 +107,12 @@ defmodule PhoenixDurableChannel.Channel do
   defp plain_in(_event, {:durable, _number, _payload}, socket, _app),
     do: {:reply, @invalid, socket}
 
-  defp plain_in(event, payload, socket, app), do: app.(event, payload, socket)
+  defp plain_in(event, payload, socket, app) do
+    case app.(event, payload, socket) do
+      {:retry, reason, socket} -> not_taken(reason, socket)
+      answered -> answered
+    end
+  end
 
   @doc false
   def handle_info(_channel, :phx_replaced, socket, _app), do: replaced(socket)
@@ -290,7 +295,7 @@ defmodule PhoenixDurableChannel.Channel do
 
       number > received + 1 ->
         emit_push(socket, number, :ahead)
-        {:reply, {:error, %{phx_not_taken: "out_of_order"}}, socket}
+        not_taken("out_of_order", socket)
 
       true ->
         socket
@@ -310,7 +315,7 @@ defmodule PhoenixDurableChannel.Channel do
 
   defp answered({:retry, reason, socket}, _stream, number) do
     emit_push(socket, number, :retry)
-    {:reply, {:error, %{phx_not_taken: reason}}, socket}
+    not_taken(reason, socket)
   end
 
   defp answered({:noreply, socket}, stream, number),
@@ -327,6 +332,8 @@ defmodule PhoenixDurableChannel.Channel do
 
   defp answered({:stop, reason, reply, socket}, stream, number),
     do: {:stop, reason, reply(reply), answer(stream, number, reply(reply), socket)}
+
+  defp not_taken(reason, socket), do: {:reply, {:error, %{phx_not_taken: reason}}, socket}
 
   defp reply(status) when is_atom(status), do: {status, %{}}
   defp reply({status, response}) when is_atom(status), do: {status, response}
