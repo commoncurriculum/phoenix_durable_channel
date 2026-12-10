@@ -109,7 +109,7 @@ defmodule PhoenixDurableChannel.Channel do
 
   defp plain_in(event, payload, socket, app) do
     case app.(event, payload, socket) do
-      {:retry, reason, socket} -> {:reply, {:error, %{phx_not_taken: reason}}, socket}
+      {:retry, reason, socket} -> not_taken(reason, socket)
       answered -> answered
     end
   end
@@ -295,7 +295,7 @@ defmodule PhoenixDurableChannel.Channel do
 
       number > received + 1 ->
         emit_push(socket, number, :ahead)
-        {:reply, {:error, %{phx_not_taken: "out_of_order"}}, socket}
+        not_taken("out_of_order", socket)
 
       true ->
         socket
@@ -315,8 +315,10 @@ defmodule PhoenixDurableChannel.Channel do
 
   defp answered({:retry, reason, socket}, _stream, number) do
     emit_push(socket, number, :retry)
-    {:reply, {:error, %{phx_not_taken: reason}}, socket}
+    not_taken(reason, socket)
   end
+
+  defp not_taken(reason, socket), do: {:reply, {:error, %{phx_not_taken: reason}}, socket}
 
   defp answered({:noreply, socket}, stream, number),
     do: {:noreply, answer(stream, number, {:ok, %{}}, socket)}
