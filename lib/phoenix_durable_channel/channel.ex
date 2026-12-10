@@ -318,8 +318,6 @@ defmodule PhoenixDurableChannel.Channel do
     not_taken(reason, socket)
   end
 
-  defp not_taken(reason, socket), do: {:reply, {:error, %{phx_not_taken: reason}}, socket}
-
   defp answered({:noreply, socket}, stream, number),
     do: {:noreply, answer(stream, number, {:ok, %{}}, socket)}
 
@@ -334,6 +332,8 @@ defmodule PhoenixDurableChannel.Channel do
 
   defp answered({:stop, reason, reply, socket}, stream, number),
     do: {:stop, reason, reply(reply), answer(stream, number, reply(reply), socket)}
+
+  defp not_taken(reason, socket), do: {:reply, {:error, %{phx_not_taken: reason}}, socket}
 
   defp reply(status) when is_atom(status), do: {status, %{}}
   defp reply({status, response}) when is_atom(status), do: {status, response}
