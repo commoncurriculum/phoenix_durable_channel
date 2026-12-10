@@ -59,12 +59,6 @@ defmodule PhoenixDurableChannel.ChannelTest do
     assert received(socket) == 0
   end
 
-  test "a plain push the handler can't take now is answered with its reason", %{socket: socket} do
-    ref = push(socket, "retry", %{})
-    assert_reply(ref, :error, %{phx_not_taken: :busy})
-    assert received(socket) == 0
-  end
-
   test "a handler that raises is answered crashed and the channel stays up", %{socket: socket} do
     log =
       capture_log(fn ->

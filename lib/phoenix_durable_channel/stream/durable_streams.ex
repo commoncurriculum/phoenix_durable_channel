@@ -157,49 +157,64 @@ if Code.ensure_loaded?(Req) do
     end
 
     defp read_to_end(topic, kept) do
-      {messages, offset} =
-        case messages(topic, kept.offset) do
-          :missing -> raise "Durable Streams has no stream #{topic}"
-          read -> read
-        end
-
-      read =
-        Enum.reduce(messages, kept, fn message, kept ->
+      folded =
+        fold(topic, kept.offset, kept, fn message, kept ->
           if message["number"] > kept.last,
-            do: %{kept | last: message["number"], received: message["received"] || kept.received},
-            else: kept
+            do:
+              {:cont,
+               %{kept | last: message["number"], received: message["received"] || kept.received}},
+            else: {:cont, kept}
         end)
 
-      %{read | offset: offset, given: read.last}
+      case folded do
+        :missing -> raise "Durable Streams has no stream #{topic}"
+        {read, offset} -> %{read | offset: offset, given: read.last}
+      end
     end
 
     @impl PhoenixDurableChannel.Stream
     def read(topic, number, limit) do
-      case messages(topic, "-1") do
+      folded =
+        fold(topic, "-1", [], fn
+          %{"number" => after_it}, taken when after_it <= number -> {:cont, taken}
+          message, taken when length(taken) + 1 == limit -> {:halt, [message | taken]}
+          message, taken -> {:cont, [message | taken]}
+        end)
+
+      case folded do
         :missing ->
           []
 
-        {messages, _offset} ->
-          messages
-          |> Enum.filter(fn message -> message["number"] > number end)
-          |> Enum.take(limit)
+        {taken, _offset} ->
+          taken
+          |> Enum.reverse()
           |> Enum.map(fn message -> {message["number"], message["event"], message["payload"]} end)
       end
     end
 
-    defp messages(topic, offset) do
+    defp fold(topic, offset, acc, fun) do
       response = get(topic, offset)
 
       case response.status do
         status when status in 200..299 ->
-          messages = Jason.decode!(response.body)
           next = hd(Req.Response.get_header(response, "stream-next-offset"))
 
-          if Req.Response.get_header(response, "stream-up-to-date") == ["true"] do
-            {messages, next}
-          else
-            {more, last} = messages(topic, next)
-            {messages ++ more, last}
+          response.body
+          |> Jason.decode!()
+          |> Enum.reduce_while({:cont, acc}, fn message, {:cont, acc} ->
+            case fun.(message, acc) do
+              {:cont, acc} -> {:cont, {:cont, acc}}
+              {:halt, acc} -> {:halt, {:halt, acc}}
+            end
+          end)
+          |> case do
+            {:halt, acc} ->
+              {acc, next}
+
+            {:cont, acc} ->
+              if Req.Response.get_header(response, "stream-up-to-date") == ["true"],
+                do: {acc, next},
+                else: fold(topic, next, acc, fun)
           end
 
         404 when offset == "-1" ->

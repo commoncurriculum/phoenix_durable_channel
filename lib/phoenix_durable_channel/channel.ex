@@ -107,12 +107,7 @@ defmodule PhoenixDurableChannel.Channel do
   defp plain_in(_event, {:durable, _number, _payload}, socket, _app),
     do: {:reply, @invalid, socket}
 
-  defp plain_in(event, payload, socket, app) do
-    case app.(event, payload, socket) do
-      {:retry, reason, socket} -> {:reply, {:error, %{phx_not_taken: reason}}, socket}
-      answered -> answered
-    end
-  end
+  defp plain_in(event, payload, socket, app), do: app.(event, payload, socket)
 
   @doc false
   def handle_info(_channel, :phx_replaced, socket, _app), do: replaced(socket)
@@ -273,7 +268,8 @@ defmodule PhoenixDurableChannel.Channel do
   end
 
   defp read_pages(stream, last, socket) do
-    %{last: latest, epoch: epoch} = stream.reader(socket)
+    latest = stream.reader(socket).last
+    epoch = stream.epoch(socket)
     sent = min(latest, last + @page)
 
     for {number, event, payload} <- stream.read(socket.topic, last, @page), number <= sent do

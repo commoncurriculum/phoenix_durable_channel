@@ -2,25 +2,12 @@ defmodule JepsenServer.Application do
   use Application
 
   def start(_type, _args) do
-    store = PhoenixDurableChannel.Stream.configured()
-
-    connection =
-      case store do
-        PhoenixDurableChannel.Stream.Mongo ->
-          [{Mongo, name: JepsenServer.Mongo, url: "mongodb://127.0.0.1:27017/jepsen"}]
-
-        _store ->
-          []
-      end
-
-    children =
-      connection ++
-        [
-          store,
-          {Phoenix.PubSub, name: JepsenServer.PubSub},
-          {JepsenServer.Peers, Application.fetch_env!(:jepsen_server, :peers)},
-          JepsenServer.Endpoint
-        ]
+    children = [
+      PhoenixDurableChannel.Stream.configured(),
+      {Phoenix.PubSub, name: JepsenServer.PubSub},
+      {JepsenServer.Peers, Application.fetch_env!(:jepsen_server, :peers)},
+      JepsenServer.Endpoint
+    ]
 
     Supervisor.start_link(children, strategy: :one_for_one, name: JepsenServer.Supervisor)
   end

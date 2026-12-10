@@ -8,8 +8,7 @@ if Code.ensure_loaded?(S2) do
     @envelope 65_536
 
     @impl PhoenixDurableChannel.Stream
-    def child_spec(options),
-      do: Supervisor.child_spec({S2, Keyword.merge(config(), options)}, id: __MODULE__)
+    def child_spec([]), do: Supervisor.child_spec({S2, config()}, id: __MODULE__)
 
     @impl PhoenixDurableChannel.Stream
     def max_payload_bytes, do: @largest_record - @envelope
@@ -112,7 +111,7 @@ if Code.ensure_loaded?(S2) do
 
       counts =
         stream
-        |> records(start, before)
+        |> records(start, before, :past_tail_raises)
         |> Enum.flat_map(fn record ->
           case Jason.decode(record.body) do
             {:ok, %{"received" => received}} when is_integer(received) -> [received]
@@ -128,7 +127,7 @@ if Code.ensure_loaded?(S2) do
 
     @impl PhoenixDurableChannel.Stream
     def read(topic, number, limit) do
-      records = records(topic, number, number + limit)
+      records = records(topic, number, number + limit, :past_tail_is_empty)
 
       messages =
         for %{headers: []} = record <- records do
@@ -141,7 +140,7 @@ if Code.ensure_loaded?(S2) do
         else: messages
     end
 
-    defp records(stream, from, before) do
+    defp records(stream, from, before, past_tail) do
       case S2.read(config()[:name], stream, seq_num: from, count: before - from, clamp: true) do
         {:ok, %S2.V1.ReadBatch{records: []}} ->
           []
@@ -149,9 +148,9 @@ if Code.ensure_loaded?(S2) do
         {:ok, %S2.V1.ReadBatch{records: records}} ->
           next = List.last(records).seq_num + 1
           read = Enum.filter(records, fn record -> record.seq_num < before end)
-          if next < before, do: read ++ records(stream, next, before), else: read
+          if next < before, do: read ++ records(stream, next, before, past_tail), else: read
 
-        {:error, %S2.Error{status: 416}} ->
+        {:error, %S2.Error{status: 416}} when past_tail == :past_tail_is_empty ->
           []
 
         {:error, error} ->

@@ -8,10 +8,27 @@ if Code.ensure_loaded?(Mongo) do
     @envelope 65_536
 
     @impl PhoenixDurableChannel.Stream
-    def child_spec(_options), do: %{id: __MODULE__, start: {__MODULE__, :start_link, []}}
+    def child_spec([]),
+      do: %{id: __MODULE__, start: {__MODULE__, :start_link, []}, type: :supervisor}
 
     @doc false
     def start_link do
+      connection =
+        case Keyword.validate!(config(), [:repo, :url, :messages])
+             |> Keyword.take([:repo, :url]) do
+          [repo: _repo] -> []
+          [url: url] -> [{Mongo, name: __MODULE__, url: url}]
+          _ -> raise ArgumentError, "give the Mongo store either a repo or a url"
+        end
+
+      Supervisor.start_link(
+        connection ++ [%{id: :indexes, start: {__MODULE__, :create_indexes, []}}],
+        strategy: :rest_for_one
+      )
+    end
+
+    @doc false
+    def create_indexes do
       indexes = [
         [key: [topic: 1, number: 1], name: "topic_number", unique: true],
         [
@@ -122,7 +139,7 @@ if Code.ensure_loaded?(Mongo) do
 
     defp topology do
       case config()[:repo] do
-        nil -> config()[:name]
+        nil -> __MODULE__
         repo -> Ecto.Adapter.lookup_meta(repo.get_dynamic_repo()).pid
       end
     end

@@ -10,7 +10,7 @@ config :phoenix, :json_library, Jason
 config :logger, level: :info
 
 config :phoenix_durable_channel, PhoenixDurableChannel.Stream.Mongo,
-  name: JepsenServer.Mongo,
+  url: "mongodb://127.0.0.1:27017/jepsen",
   messages: "messages"
 
 config :phoenix_durable_channel, PhoenixDurableChannel.Stream.S2,

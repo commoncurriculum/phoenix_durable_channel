@@ -37,7 +37,12 @@ defmodule PhoenixDurableChannel.Stream.Memory do
     kept = kept(topic)
 
     if kept.latest == last do
-      message = %{number: last + 1, event: "phx_reply", payload: %{"received" => received}}
+      message = %{
+        number: last + 1,
+        event: "phx_reply",
+        payload: Jason.encode!(%{received: received})
+      }
+
       messages = Enum.take([message | kept.messages], state.kept)
       put(topic, %{kept | latest: last + 1, messages: messages, received: received})
       {:reply, last + 1, state}
@@ -127,7 +132,7 @@ defmodule PhoenixDurableChannel.Stream.Memory do
     do:
       GenServer.call(
         __MODULE__,
-        {:append, socket.topic, event, payload |> Jason.encode!() |> Jason.decode!(), received}
+        {:append, socket.topic, event, Jason.encode!(payload), received}
       )
 
   @impl PhoenixDurableChannel.Stream
@@ -138,7 +143,7 @@ defmodule PhoenixDurableChannel.Stream.Memory do
     |> Enum.filter(fn message -> message.number > number end)
     |> Enum.reverse()
     |> Enum.take(limit)
-    |> Enum.map(fn message -> {message.number, message.event, message.payload} end)
+    |> Enum.map(fn message -> {message.number, message.event, Jason.decode!(message.payload)} end)
   end
 
   @impl PhoenixDurableChannel.Stream.ThroughChannel

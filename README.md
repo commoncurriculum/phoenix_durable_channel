@@ -98,7 +98,7 @@ children = [MyApp.Repo, PhoenixDurableChannel.Stream.configured(), MyAppWeb.Endp
 
 | Store                                         | Add to `deps`                                                                               | Starting it starts                       | `max_payload_bytes/0` | The client reads the server's messages              |
 | --------------------------------------------- | ------------------------------------------------------------------------------------------- | ---------------------------------------- | --------------------- | --------------------------------------------------- |
-| `PhoenixDurableChannel.Stream.Mongo`          | `mongodb_driver`                                                                            | nothing: it creates its indexes first, and startup fails if it can't | 16 MiB less 64 KiB    | through the channel                                 |
+| `PhoenixDurableChannel.Stream.Mongo`          | `mongodb_driver`                                                                            | a `Mongo` connection to its `url`, or none with a `repo`; it creates its indexes, and startup fails if it can't | 16 MiB less 64 KiB    | through the channel                                 |
 | `PhoenixDurableChannel.Stream.S2`             | `s2_client`                                                                                 | an `S2` client for the configured basin  | 1 MiB less 64 KiB     | straight from S2; Phoenix never carries them        |
 | `PhoenixDurableChannel.Stream.DurableStreams` | `req`, and a Durable Streams server such as `durable-streams-cloudflare` on Durable Objects | the cache of where each stream was read  | 1 MiB less 64 KiB     | straight from the Durable Streams server            |
 | `PhoenixDurableChannel.Stream.Memory`         | nothing                                                                                     | the store                                | `:infinity`           | through the channel; one node only, lost on restart |
@@ -109,7 +109,7 @@ With MongoDB, in `config/runtime.exs`:
 
 ```elixir
 config :phoenix_durable_channel, PhoenixDurableChannel.Stream.Mongo,
-  name: MyApp.Mongo,
+  url: System.fetch_env!("MONGO_URL"),
   messages: "durable_messages"
 ```
 
@@ -117,7 +117,6 @@ and in `lib/my_app/application.ex`:
 
 ```elixir
 children = [
-  {Mongo, name: MyApp.Mongo, url: System.fetch_env!("MONGO_URL")},
   PhoenixDurableChannel.Stream.Mongo,
   MyAppWeb.Endpoint
 ]
@@ -125,7 +124,7 @@ children = [
 
 The store keeps each payload as JSON text, so its size is the size `max_payload_bytes/0` counts. Its indexes are unique on `{topic, number}`: two nodes appending at once take the same next number, and the index refuses the second, which takes the one after.
 
-If your app already reaches MongoDB through an Ecto repo on `Mongo.Ecto` (`mongodb_ecto`), give the repo in place of `name` and start no `Mongo` of your own. The store then uses the repo's MongoDB connection pool, though not the repo's default options or its Ecto telemetry:
+If your app already reaches MongoDB through an Ecto repo on `Mongo.Ecto` (`mongodb_ecto`), give the repo in place of `url`, and start the repo before the store. The store then uses the repo's MongoDB connection pool, though not the repo's default options or its Ecto telemetry:
 
 ```elixir
 config :phoenix_durable_channel, PhoenixDurableChannel.Stream.Mongo,
