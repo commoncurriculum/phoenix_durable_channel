@@ -4,6 +4,19 @@ if Code.ensure_loaded?(S2) do
 
     @first_page 16
     @largest_page 1000
+    @largest_record 1_048_576
+    @envelope 65_536
+
+    @impl PhoenixDurableChannel.Stream
+    def child_spec([]),
+      do:
+        Supervisor.child_spec(
+          {S2, Keyword.put(config(), :name, __MODULE__)},
+          id: __MODULE__
+        )
+
+    @impl PhoenixDurableChannel.Stream
+    def max_payload_bytes, do: @largest_record - @envelope
 
     @impl PhoenixDurableChannel.Stream
     def append(socket, event, payload, received) do
@@ -11,7 +24,7 @@ if Code.ensure_loaded?(S2) do
         body: Jason.encode!(%{event: event, payload: payload, received: received})
       }
 
-      case S2.append(config()[:name], socket.topic, [record], fence(socket)) do
+      case S2.append(__MODULE__, socket.topic, [record], fence(socket)) do
         {:ok, %S2.V1.AppendAck{end: %S2.V1.StreamPosition{seq_num: number}}} ->
           number
 
@@ -40,7 +53,7 @@ if Code.ensure_loaded?(S2) do
         }
       ]
 
-      case S2.append(config()[:name], socket.topic, records, match_seq_num: last) do
+      case S2.append(__MODULE__, socket.topic, records, match_seq_num: last) do
         {:ok, %S2.V1.AppendAck{end: %S2.V1.StreamPosition{seq_num: number}}} -> number
         {:error, %S2.Error{code: "seq_num_mismatch"}} -> :moved
         {:error, error} -> raise "S2 refused the count of #{socket.topic}: #{inspect(error)}"
@@ -87,7 +100,7 @@ if Code.ensure_loaded?(S2) do
 
     @doc false
     def last(stream) do
-      case S2.check_tail(config()[:name], stream) do
+      case S2.check_tail(__MODULE__, stream) do
         {:ok, %S2.V1.StreamPosition{seq_num: last}} -> last
         {:error, error} -> raise "S2 refused the tail of #{stream}: #{inspect(error)}"
       end
@@ -117,8 +130,35 @@ if Code.ensure_loaded?(S2) do
       end
     end
 
+    @impl PhoenixDurableChannel.Stream
+    def read(topic, number, limit) do
+      case S2.read(__MODULE__, topic, seq_num: number, count: limit, clamp: true) do
+        {:ok, %S2.V1.ReadBatch{records: []}} ->
+          []
+
+        {:ok, %S2.V1.ReadBatch{records: records}} ->
+          messages =
+            for %{headers: []} = record <- records do
+              %{"event" => event, "payload" => payload} = Jason.decode!(record.body)
+              {record.seq_num + 1, event, payload}
+            end
+
+          missing = limit - length(messages)
+
+          if missing > 0,
+            do: messages ++ read(topic, List.last(records).seq_num + 1, missing),
+            else: messages
+
+        {:error, %S2.Error{status: 416}} ->
+          []
+
+        {:error, error} ->
+          raise "S2 refused a read of #{topic}: #{inspect(error)}"
+      end
+    end
+
     defp records(stream, from, before) do
-      case S2.read(config()[:name], stream, seq_num: from, count: before - from, clamp: true) do
+      case S2.read(__MODULE__, stream, seq_num: from, count: before - from, clamp: true) do
         {:ok, %S2.V1.ReadBatch{records: []}} ->
           []
 

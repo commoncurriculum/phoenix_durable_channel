@@ -10,8 +10,11 @@ config :test_server, TestServer.Endpoint,
 config :phoenix, :json_library, Jason
 config :logger, level: :warning
 
+config :phoenix_durable_channel, PhoenixDurableChannel.Stream.Memory,
+  kept: 2000,
+  forget_after: 2000
+
 config :phoenix_durable_channel, PhoenixDurableChannel.Stream.S2,
-  name: TestServer.S2,
   basin: "phoenix-durable-channel",
   basin_endpoint: "http://127.0.0.1:4401",
   account_endpoint: nil,
@@ -29,4 +32,5 @@ config :phoenix_durable_channel, PhoenixDurableChannel.Stream.DurableStreams,
   url: "http://127.0.0.1:#{System.get_env("PORT", "4400")}/durable-streams",
   reader_url: "http://127.0.0.1:4402",
   project: "phoenix-durable-channel",
-  signing_secret: "phoenix-durable-channel-signing-secret"
+  signing_secret: "phoenix-durable-channel-signing-secret",
+  keep_offsets_for: 2000

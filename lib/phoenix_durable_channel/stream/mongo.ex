@@ -4,18 +4,50 @@ if Code.ensure_loaded?(Mongo) do
     @behaviour PhoenixDurableChannel.Stream.ThroughChannel
 
     @epoch "mongo"
+    @largest_document 16_777_216
+    @envelope 65_536
 
-    def create_indexes,
-      do:
-        :ok =
-          Mongo.create_indexes(topology(), collection(), [
-            [key: [topic: 1, number: 1], name: "topic_number", unique: true],
-            [
-              key: [topic: 1, number: 1],
-              name: "topic_number_counted",
-              partialFilterExpression: %{received: %{"$type" => "number"}}
-            ]
-          ])
+    @impl PhoenixDurableChannel.Stream
+    def child_spec([]),
+      do: %{id: __MODULE__, start: {__MODULE__, :start_link, []}, type: :supervisor}
+
+    @doc false
+    def start_link do
+      started =
+        case connection() do
+          {:repo, _repo} ->
+            []
+
+          {:url, url} ->
+            options = Keyword.drop(config(), [:url, :messages, :name])
+            [{Mongo, [name: __MODULE__, url: url] ++ options}]
+        end
+
+      Supervisor.start_link(
+        started ++ [%{id: :indexes, start: {__MODULE__, :create_indexes, []}}],
+        strategy: :rest_for_one
+      )
+    end
+
+    @doc false
+    def create_indexes do
+      indexes = [
+        [key: [topic: 1, number: 1], name: "topic_number", unique: true],
+        [
+          key: [topic: 1, number: 1],
+          name: "topic_number_counted",
+          partialFilterExpression: %{received: %{"$type" => "number"}}
+        ]
+      ]
+
+      case Mongo.create_indexes(topology(), collection(), indexes) do
+        :ok -> :ignore
+        {:error, error} -> {:error, error}
+      end
+    end
+
+    @impl PhoenixDurableChannel.Stream
+    def max_payload_bytes, do: @largest_document - @envelope
 
     @impl PhoenixDurableChannel.Stream
     def append(socket, event, payload, received) do
@@ -52,7 +84,7 @@ if Code.ensure_loaded?(Mongo) do
         topic: topic,
         number: number,
         event: event,
-        payload: payload,
+        payload: Jason.encode!(payload),
         received: received
       }
 
@@ -64,23 +96,16 @@ if Code.ensure_loaded?(Mongo) do
       end
     end
 
-    @impl PhoenixDurableChannel.Stream.ThroughChannel
-    def since(socket, number, limit) do
-      latest = last(socket.topic)
-      sent = min(latest, number + limit)
-
-      messages =
-        topology()
-        |> Mongo.find(
-          collection(),
-          %{topic: socket.topic, number: %{"$gt" => number, "$lte" => sent}},
-          sort: [number: 1]
-        )
-        |> Enum.map(fn document ->
-          {document["number"], document["event"], document["payload"]}
-        end)
-
-      %{messages: messages, sent: sent, latest: latest, epoch: @epoch}
+    @impl PhoenixDurableChannel.Stream
+    def read(topic, number, limit) do
+      topology()
+      |> Mongo.find(collection(), %{topic: topic, number: %{"$gt" => number}},
+        sort: [number: 1],
+        limit: limit
+      )
+      |> Enum.map(fn document ->
+        {document["number"], document["event"], Jason.decode!(document["payload"])}
+      end)
     end
 
     @impl PhoenixDurableChannel.Stream.ThroughChannel
@@ -115,9 +140,17 @@ if Code.ensure_loaded?(Mongo) do
         )
 
     defp topology do
-      case config()[:repo] do
-        nil -> config()[:name]
-        repo -> Ecto.Adapter.lookup_meta(repo.get_dynamic_repo()).pid
+      case connection() do
+        {:repo, repo} -> Ecto.Adapter.lookup_meta(repo.get_dynamic_repo()).pid
+        {:url, _url} -> __MODULE__
+      end
+    end
+
+    defp connection do
+      case Keyword.take(config(), [:repo, :url]) do
+        [repo: repo] -> {:repo, repo}
+        [url: url] -> {:url, url}
+        _neither_or_both -> raise ArgumentError, "give the Mongo store either a repo or a url"
       end
     end
 

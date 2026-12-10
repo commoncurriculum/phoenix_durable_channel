@@ -2,30 +2,12 @@ defmodule JepsenServer.Application do
   use Application
 
   def start(_type, _args) do
-    children =
-      Map.fetch!(
-        %{
-          PhoenixDurableChannel.Stream.Mongo => [
-            {Mongo, name: JepsenServer.Mongo, url: "mongodb://127.0.0.1:27017/jepsen"},
-            {Task, &PhoenixDurableChannel.Stream.Mongo.create_indexes/0}
-          ],
-          PhoenixDurableChannel.Stream.S2 => [
-            {S2,
-             name: JepsenServer.S2,
-             basin: PhoenixDurableChannel.Stream.S2.config()[:basin],
-             basin_endpoint: PhoenixDurableChannel.Stream.S2.config()[:basin_endpoint]}
-          ],
-          PhoenixDurableChannel.Stream.DurableStreams => [
-            PhoenixDurableChannel.Stream.DurableStreams
-          ]
-        },
-        Application.fetch_env!(:jepsen_server, :store)
-      ) ++
-        [
-          {Phoenix.PubSub, name: JepsenServer.PubSub},
-          {JepsenServer.Peers, Application.fetch_env!(:jepsen_server, :peers)},
-          JepsenServer.Endpoint
-        ]
+    children = [
+      PhoenixDurableChannel.Stream.configured(),
+      {Phoenix.PubSub, name: JepsenServer.PubSub},
+      {JepsenServer.Peers, Application.fetch_env!(:jepsen_server, :peers)},
+      JepsenServer.Endpoint
+    ]
 
     Supervisor.start_link(children, strategy: :one_for_one, name: JepsenServer.Supervisor)
   end
@@ -71,7 +53,7 @@ end
 defmodule JepsenServer.Channel do
   use Phoenix.Channel
 
-  use PhoenixDurableChannel.Channel, stream: Application.fetch_env!(:jepsen_server, :store)
+  use PhoenixDurableChannel.Channel
 
   @impl true
   def join(_topic, _params, socket), do: {:ok, socket}

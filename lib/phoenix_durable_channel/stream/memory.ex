@@ -3,12 +3,17 @@ defmodule PhoenixDurableChannel.Stream.Memory do
   @behaviour PhoenixDurableChannel.Stream.ThroughChannel
   use GenServer
 
-  def start_link(options), do: GenServer.start_link(__MODULE__, options, name: __MODULE__)
+  def start_link([]), do: GenServer.start_link(__MODULE__, [], name: __MODULE__)
 
   @impl GenServer
-  def init(options) do
+  def init([]) do
     :ets.new(__MODULE__, [:named_table, :public, read_concurrency: true])
-    options = Keyword.validate!(options, forget_after: :timer.hours(1), kept: 1000)
+
+    options =
+      :phoenix_durable_channel
+      |> Application.get_env(__MODULE__, [])
+      |> Keyword.validate!(forget_after: :timer.hours(1), kept: 1000)
+
     :timer.send_interval(div(options[:forget_after], 4) + 1, :forget)
 
     {:ok,
@@ -37,7 +42,12 @@ defmodule PhoenixDurableChannel.Stream.Memory do
     kept = kept(topic)
 
     if kept.latest == last do
-      message = %{number: last + 1, event: "phx_reply", payload: %{received: received}}
+      message = %{
+        number: last + 1,
+        event: "phx_reply",
+        payload: Jason.encode!(%{received: received})
+      }
+
       messages = Enum.take([message | kept.messages], state.kept)
       put(topic, %{kept | latest: last + 1, messages: messages, received: received})
       {:reply, last + 1, state}
@@ -124,25 +134,28 @@ defmodule PhoenixDurableChannel.Stream.Memory do
 
   @impl PhoenixDurableChannel.Stream
   def append(socket, event, payload, received),
-    do: GenServer.call(__MODULE__, {:append, socket.topic, event, payload, received})
+    do:
+      GenServer.call(
+        __MODULE__,
+        {:append, socket.topic, event, Jason.encode!(payload), received}
+      )
 
-  @impl PhoenixDurableChannel.Stream.ThroughChannel
-  def since(socket, number, limit) do
-    :ok = GenServer.call(__MODULE__, {:watch, socket.topic, self()})
-    kept = kept(socket.topic)
-    sent = min(kept.latest, number + limit)
-
-    messages =
-      kept.messages
-      |> Enum.filter(fn message -> message.number > number and message.number <= sent end)
-      |> Enum.reverse()
-      |> Enum.map(fn message -> {message.number, message.event, message.payload} end)
-
-    %{messages: messages, sent: sent, latest: kept.latest, epoch: kept.epoch}
+  @impl PhoenixDurableChannel.Stream
+  def read(topic, number, limit) do
+    topic
+    |> kept()
+    |> Map.fetch!(:messages)
+    |> Enum.filter(fn message -> message.number > number end)
+    |> Enum.reverse()
+    |> Enum.take(limit)
+    |> Enum.map(fn message -> {message.number, message.event, Jason.decode!(message.payload)} end)
   end
 
   @impl PhoenixDurableChannel.Stream.ThroughChannel
   def epoch(socket), do: kept(socket.topic).epoch
+
+  @impl PhoenixDurableChannel.Stream
+  def max_payload_bytes, do: :infinity
 
   @impl PhoenixDurableChannel.Stream
   def delivery, do: :channel

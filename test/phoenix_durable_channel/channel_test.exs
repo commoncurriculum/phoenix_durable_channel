@@ -97,8 +97,8 @@ defmodule PhoenixDurableChannel.ChannelTest do
     assert_push("news", {:durable, 4, ^epoch, %{n: 3}})
 
     ref = push(socket, "phx_read", %{"after" => 2})
-    assert_push("news", {:durable, 3, ^epoch, %{n: 2}})
-    assert_push("news", {:durable, 4, ^epoch, %{n: 3}})
+    assert_push("news", {:durable, 3, ^epoch, %{"n" => 2}})
+    assert_push("news", {:durable, 4, ^epoch, %{"n" => 3}})
     assert_reply(ref, :ok, %{sent: 4, epoch: ^epoch})
   end
 

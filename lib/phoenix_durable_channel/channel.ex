@@ -9,7 +9,7 @@ defmodule PhoenixDurableChannel.Channel do
   @invalid {:error, %{reason: "invalid"}}
 
   defmacro __using__(options) do
-    stream = Keyword.fetch!(options, :stream)
+    stream = Keyword.get(options, :stream, quote(do: PhoenixDurableChannel.Stream.configured()))
 
     quote do
       @before_compile PhoenixDurableChannel.Channel
@@ -268,15 +268,16 @@ defmodule PhoenixDurableChannel.Channel do
   end
 
   defp read_pages(stream, last, socket) do
-    page = stream.since(socket, last, @page)
+    %{last: latest, epoch: epoch} = stream.reader(socket)
+    sent = min(latest, last + @page)
 
-    for {number, event, payload} <- page.messages do
-      Phoenix.Channel.push(socket, event, {:durable, number, page.epoch, payload})
+    for {number, event, payload} <- stream.read(socket.topic, last, @page), number <= sent do
+      Phoenix.Channel.push(socket, event, {:durable, number, epoch, payload})
     end
 
-    if page.sent < page.latest,
-      do: read_pages(stream, page.sent, socket),
-      else: {:reply, {:ok, %{sent: page.sent, epoch: page.epoch}}, socket}
+    if sent < latest,
+      do: read_pages(stream, sent, socket),
+      else: {:reply, {:ok, %{sent: sent, epoch: epoch}}, socket}
   end
 
   defp handle_durable(stream, number, socket, handle_in) do
