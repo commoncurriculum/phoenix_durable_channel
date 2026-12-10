@@ -124,7 +124,7 @@ children = [
 ]
 ```
 
-The store keeps each payload as JSON text, so the bytes it keeps are the bytes `max_payload_bytes/0` counts; a BSON document of the same payload can be several times larger. Its indexes are unique on `{topic, number}`: two nodes appending at once take the same next number, and the index refuses the second, which takes the one after.
+Any other key in that config, such as `pool_size`, goes to `Mongo.start_link/1`. The store keeps each payload as JSON text, so the bytes it keeps are the bytes `max_payload_bytes/0` counts; a BSON document of the same payload can be several times larger. Its indexes are unique on `{topic, number}`: two nodes appending at once take the same next number, and the index refuses the second, which takes the one after.
 
 If your app already reaches MongoDB through an Ecto repo on `Mongo.Ecto` (`mongodb_ecto`), give the repo in place of `url`, and start the repo before the store. The store then uses the repo's MongoDB connection pool, though not the repo's default options or its Ecto telemetry:
 
@@ -159,7 +159,7 @@ children = [
 ]
 ```
 
-It starts an `S2` client from this config, named `PhoenixDurableChannel.Stream.S2`.
+It starts an `S2` client from this config, named `PhoenixDurableChannel.Stream.S2`, so any other `S2.start_link/1` option, such as `pool_size`, goes in the same config.
 
 The library never creates a stream, so make the basin with `create_stream_on_append` and `create_stream_on_read` on. On a basin without them every durable join fails, because the topic's stream is not found.
 

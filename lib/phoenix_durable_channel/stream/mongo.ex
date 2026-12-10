@@ -13,12 +13,14 @@ if Code.ensure_loaded?(Mongo) do
 
     @doc false
     def start_link do
-      Keyword.validate!(config(), [:repo, :url, :messages])
-
       started =
         case connection() do
-          {:repo, _repo} -> []
-          {:url, url} -> [{Mongo, name: __MODULE__, url: url}]
+          {:repo, _repo} ->
+            []
+
+          {:url, url} ->
+            options = Keyword.drop(config(), [:url, :messages, :name])
+            [{Mongo, [name: __MODULE__, url: url] ++ options}]
         end
 
       Supervisor.start_link(

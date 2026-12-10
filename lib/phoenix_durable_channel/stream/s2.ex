@@ -11,9 +11,7 @@ if Code.ensure_loaded?(S2) do
     def child_spec([]),
       do:
         Supervisor.child_spec(
-          {S2,
-           Keyword.validate!(config(), [:basin, :basin_endpoint, :account_endpoint, :token])
-           |> Keyword.put(:name, __MODULE__)},
+          {S2, Keyword.put(config(), :name, __MODULE__)},
           id: __MODULE__
         )
 
