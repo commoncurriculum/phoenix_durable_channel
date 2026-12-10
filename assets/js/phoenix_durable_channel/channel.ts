@@ -10,7 +10,7 @@ import { Reply } from "./reply"
 import type { Message } from "./serializer"
 import type { Params } from "./url"
 import type { Tracing } from "./tracing"
-import { decodeReply } from "./wire"
+import { decodeReply, isDurableJoinReply } from "./wire"
 
 export interface ChannelSocket {
   timeout: number
@@ -24,9 +24,7 @@ export interface ChannelSocket {
   log(kind: string, message: string, data?: unknown): void
 }
 
-export interface ChannelOptions extends DurableOptions {
-  durable?: boolean
-}
+export type ChannelOptions = DurableOptions
 
 export interface ChannelEvent {
   params: unknown
@@ -62,28 +60,16 @@ export type Trigger = (
 
 export interface ChannelExtension {
   readonly log: Log | null
-  joinParams(params: Params): Params
-  refuses(response: unknown): boolean
   joined(response: unknown): void
   lost(): void
-  closed(): void
-  push(event: string, payload: unknown): Reply
   receive(message: Message): void
   reply(ref: string | null, status: string, response: unknown): void
 }
 
-const plain = (topic: string, trigger: Trigger): ChannelExtension => ({
+const plain = (trigger: Trigger): ChannelExtension => ({
   log: null,
-  joinParams: (params) => params,
-  refuses: () => false,
   joined: () => {},
   lost: () => {},
-  closed: () => {},
-  push: (event) => {
-    throw new Error(
-      `tried to push a durable '${event}' to '${topic}', which was not opened with { durable: true }`,
-    )
-  },
   receive: ({ event, payload, ref, join_ref }) => trigger(event, payload, ref, join_ref),
   reply: () => {},
 })
@@ -98,7 +84,9 @@ export class Channel<S extends ChannelSchema = ChannelSchema> {
   readonly status: { state: ChannelState }
   readonly actor: Actor<typeof channelMachine>
   readonly joinPush = new Reply<S["join"]["result"], Failure<S["join"]>>()
-  private readonly extension: ChannelExtension
+  private readonly durable: Durable
+  private readonly plain: ChannelExtension
+  private extension: ChannelExtension
   private readonly params: () => Params
   private readonly bindings: Array<Binding> = []
   private bindingRef = 0
@@ -114,20 +102,20 @@ export class Channel<S extends ChannelSchema = ChannelSchema> {
     this.params = typeof params === "function" ? params : () => params
     const trigger: Trigger = (event, payload, ref, joinRef) =>
       this.trigger(event, payload, ref, joinRef)
-    this.extension = options.durable
-      ? new Durable(
-          {
-            topic,
-            socket,
-            joinRef: () => this.joinRef(),
-            push: (event, payload = {}, timeout = this.timeout) =>
-              this.enqueue(event, payload, timeout),
-            trigger,
-            emit: (event, payload) => this.emit(event, payload),
-          },
-          options,
-        )
-      : plain(topic, trigger)
+    this.durable = new Durable(
+      {
+        topic,
+        socket,
+        joinRef: () => this.joinRef(),
+        push: (event, payload = {}, timeout = this.timeout) =>
+          this.enqueue(event, payload, timeout),
+        trigger,
+        emit: (event, payload) => this.emit(event, payload),
+      },
+      options,
+    )
+    this.plain = plain(trigger)
+    this.extension = this.plain
     this.status = createReactive<{ state: ChannelState }>({ state: "closed" })
     this.actor = startMachine(
       channelMachine.provide({
@@ -207,24 +195,13 @@ export class Channel<S extends ChannelSchema = ChannelSchema> {
     event: E,
     ...args: Optional<S["events"][E]["params"], [timeout: number]>
   ): Push<S["events"][E]["result"], Failure<S["events"][E]>>
-  push<E extends EventName<S>>(
-    event: E,
-    payload: S["events"][E]["params"],
-    options: { durable: true },
-  ): Reply<S["events"][E]["result"], Failure<S["events"][E]>>
-  push(
-    event: string,
-    payload: unknown = {},
-    timeoutOrOptions: number | { durable: true } = this.timeout,
-  ): Push | Reply {
+  push(event: string, payload: unknown = {}, timeout: number = this.timeout): Push {
     if (this.actor.getSnapshot().matches("unjoined")) {
       throw new Error(
         `tried to push '${event}' to '${this.topic}' before joining. Use channel.join() before pushing events`,
       )
     }
-    const carried = this.socket.tracing.inject(payload)
-    if (typeof timeoutOrOptions === "object") return this.extension.push(event, carried)
-    return this.enqueue(event, carried, timeoutOrOptions)
+    return this.enqueue(event, this.socket.tracing.inject(payload), timeout)
   }
 
   on<P extends PushName<S>>(event: P, callback: Handler<S["pushes"][P]>): number {
@@ -302,8 +279,8 @@ export class Channel<S extends ChannelSchema = ChannelSchema> {
   private receiveReply(ref: string | null, payload: unknown): void {
     const { status, response } = decodeReply(payload)
     const { joinRef, leaveRef } = this.actor.getSnapshot().context
-    if (ref === joinRef && status === "ok" && this.extension.refuses(response))
-      return this.actor.send({ type: "JOIN_REFUSED", ref, response: { reason: "nondurable" } })
+    if (ref === joinRef && status === "ok")
+      this.extension = isDurableJoinReply(response) ? this.durable : this.plain
     if (ref === joinRef) return this.actor.send({ type: "JOIN_REPLY", ref, status, response })
     if (ref === leaveRef) return this.actor.send({ type: "LEAVE_REPLY", ref })
     for (const push of this.pushes)
@@ -348,6 +325,14 @@ export class Channel<S extends ChannelSchema = ChannelSchema> {
   }
 
   private send(push: Push): void {
+    if (
+      this.extension === this.durable &&
+      !push.event.startsWith("phx_") &&
+      !(push.payload instanceof ArrayBuffer)
+    ) {
+      this.pushes.delete(push)
+      return this.durable.push(push)
+    }
     const ref = this.socket.makeRef()
     push.actor.send({ type: "SEND", ref })
     this.socket.push({
@@ -367,7 +352,7 @@ export class Channel<S extends ChannelSchema = ChannelSchema> {
         return this.socket.push({
           topic: this.topic,
           event: CHANNEL_EVENTS.join,
-          payload: this.extension.joinParams(this.params()),
+          payload: this.durable.joinParams(this.params()),
           ref,
           join_ref: ref,
         })
@@ -399,7 +384,7 @@ export class Channel<S extends ChannelSchema = ChannelSchema> {
         return this.emit(CHANNEL_EVENTS.error, event.reason)
       case "closed":
         for (const push of this.pushes) push.actor.send({ type: "CHANNEL_CLOSED" })
-        this.extension.closed()
+        this.durable.closed()
         this.socket.remove(this)
         return this.emit(CHANNEL_EVENTS.close, event.reason)
     }

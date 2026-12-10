@@ -6,7 +6,6 @@ import { CHANNEL_EVENTS } from "./constants"
 import { Log } from "./log"
 import { readerMachine, type ReaderEvent, type ReadingInput } from "./machines/reader"
 import type { Push } from "./push"
-import { Reply } from "./reply"
 import type { Message } from "./serializer"
 import {
   builtInReaders,
@@ -21,7 +20,6 @@ import {
   decodePublishedReader,
   decodeReadReply,
   decodeSyncReply,
-  isDurableJoinReply,
 } from "./wire"
 
 const unread: MessageStream = { read: () => ignore }
@@ -43,7 +41,7 @@ export interface DurableOptions {
 export class Durable implements ChannelExtension {
   readonly log: Log
   private readonly reader: Actor<typeof readerMachine>
-  private readonly replies = new Map<string, Reply>()
+  private readonly replies = new Map<string, Push>()
   private readonly readers: Record<string, ReaderFactory>
 
   constructor(
@@ -87,7 +85,11 @@ export class Durable implements ChannelExtension {
           case "answer": {
             const reply = this.replies.get(event.id)
             this.replies.delete(event.id)
-            return reply?.answer(event.status, event.response)
+            return reply?.actor.send({
+              type: "REPLY",
+              status: event.status,
+              response: event.response,
+            })
           }
         }
       },
@@ -162,10 +164,6 @@ export class Durable implements ChannelExtension {
       : { ...params, phx_durable: true }
   }
 
-  refuses(response: unknown): boolean {
-    return !isDurableJoinReply(response)
-  }
-
   joined(): void {
     this.log.actor.send({ type: "CHANNEL_JOINED" })
     this.reader.send({ type: "CHANNEL_JOINED" })
@@ -181,14 +179,11 @@ export class Durable implements ChannelExtension {
     this.reader.send({ type: "STOP" })
   }
 
-  push(event: string, payload: unknown): Reply {
-    if (payload instanceof ArrayBuffer)
-      throw new Error(`tried to push a durable '${event}' with a binary payload`)
-    const reply = new Reply()
+  push(push: Push): void {
     const id = this.channel.socket.makeRef()
-    this.replies.set(id, reply)
-    this.log.actor.send({ type: "PUSH", id, event, payload })
-    return reply
+    this.replies.set(id, push)
+    push.actor.send({ type: "LOGGED" })
+    this.log.actor.send({ type: "PUSH", id, event: push.event, payload: push.payload })
   }
 
   receive(message: Message): void {

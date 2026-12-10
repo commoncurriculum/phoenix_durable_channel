@@ -239,7 +239,6 @@ defmodule TestServer.UserSocket do
   channel("room:*", TestServer.RoomChannel)
   channel("presence:*", TestServer.PresenceChannel)
   channel("durable:*", TestServer.DurableChannel)
-  channel("upgrading:*", TestServer.UpgradingChannel)
 
   @impl true
   def connect(%{"token" => "bad"}, _socket, _connect_info), do: :error
@@ -282,13 +281,13 @@ defmodule TestServer.RoomChannel do
   def handle_in("joins", _payload, socket),
     do: {:reply, {:ok, %{joins: TestServer.Joins.count(socket.topic)}}, socket}
 
-  def handle_in("count", %{"key" => key}, socket),
-    do: {:reply, {:ok, %{count: TestServer.Joins.count(key)}}, socket}
-
-  def handle_in("upgrade", %{"topic" => topic}, socket) do
-    TestServer.Joins.increment("upgraded:" <> topic)
+  def handle_in("publish_to", %{"topic" => topic, "bodies" => bodies}, socket) do
+    send(:global.whereis_name({PhoenixDurableChannel.Channel, topic}), {:publish, bodies})
     {:reply, :ok, socket}
   end
+
+  def handle_in("count", %{"key" => key}, socket),
+    do: {:reply, {:ok, %{count: TestServer.Joins.count(key)}}, socket}
 
   def handle_in("slow", %{"sleep" => sleep} = payload, socket) do
     Process.sleep(sleep)
@@ -478,36 +477,6 @@ defmodule TestServer.ExpiringDurableStreams do
   end
 end
 
-defmodule TestServer.UpgradingChannel do
-  use Phoenix.Channel
-
-  @impl true
-  def join(topic, params, socket) do
-    if TestServer.Joins.count("upgraded:" <> topic) == 0 do
-      TestServer.Joins.increment("old_joins:" <> topic)
-      {:ok, %{}, assign(socket, :old, true)}
-    else
-      TestServer.DurableChannel.join(topic, params, socket)
-    end
-  end
-
-  @impl true
-  def handle_in(event, _payload, %{assigns: %{old: true}}),
-    do: raise("a deploy from before PhoenixDurableChannel has no #{event}")
-
-  def handle_in(event, payload, socket),
-    do: TestServer.DurableChannel.handle_in(event, payload, socket)
-
-  @impl true
-  defdelegate handle_info(message, socket), to: TestServer.DurableChannel
-
-  @impl true
-  def terminate(_reason, socket) do
-    if socket.assigns[:old], do: TestServer.Joins.increment("old_left:" <> socket.topic)
-    :ok
-  end
-end
-
 defmodule TestServer.DurableChannel do
   use Phoenix.Channel
 
@@ -562,6 +531,11 @@ defmodule TestServer.DurableChannel do
 
   def handle_info(:greet, socket) do
     push_durable(socket, "update", %{body: "welcome"})
+    {:noreply, socket}
+  end
+
+  def handle_info({:publish, bodies}, socket) do
+    for body <- bodies, do: push_durable(socket, "update", %{body: body})
     {:noreply, socket}
   end
 
@@ -659,7 +633,7 @@ defmodule TestServer.DurableChannel do
     end
   end
 
-  def handle_in("publish_silently", %{"body" => body}, socket) do
+  def handle_in("publish_silently", %{"body" => body} = payload, socket) do
     number =
       durable_stream(socket).append(socket, "update", %{body: body}, socket.assigns.phx_received)
 
@@ -670,12 +644,9 @@ defmodule TestServer.DurableChannel do
       received: socket.assigns.phx_received
     })
 
-    {:reply, {:ok, %{number: number}}, socket}
-  end
+    if payload["forget"], do: :ets.insert(Memory, {socket.topic, %{Memory.kept(socket.topic) | messages: []}})
 
-  def handle_in("forget", _payload, socket) do
-    :ets.insert(Memory, {socket.topic, %{Memory.kept(socket.topic) | messages: []}})
-    {:reply, :ok, socket}
+    {:reply, {:ok, %{number: number}}, socket}
   end
 
   def handle_in("reset", _payload, socket) do

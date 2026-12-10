@@ -230,17 +230,19 @@ end
 - `stream:` is read on every call, so it can come from runtime config. Define `durable_stream/1` to pick per socket.
 - Only what was appended is kept. Above, a broadcast while no process of the client's channel is subscribed (the client is offline) is not appended, so the client reloads the room after a rejoin, as it would today.
 
-### 2d. The client: open the channel durable
+### 2d. The client: open the channel
 
-The `id` is one per page load. A durable push is answered `"ok"` or `"error"` exactly once, `channel.on` gets each durable message once and in order, and `channel.log?.status.pending` counts the durable pushes not answered yet (`channel.log` is `null` on a channel opened without `durable`).
+The client turns nothing on: the server decides. It joins every channel with `phx_durable: true`. A channel whose server answers the join with `phx_durable: true` is durable, and every push on it is a durable push, except Phoenix's own `phx_` events and binary payloads, which go as plain pushes. A channel whose server answers without it is a plain Phoenix channel.
+
+The `id` is one per page load. A durable push is answered `"ok"` or `"error"` exactly once, `channel.on` gets each durable message once and in order, and `channel.log?.status.pending` counts the durable pushes not answered yet (`channel.log` is `null` until the server answers the join durable).
 
 ```ts
 const id = crypto.randomUUID()
-const channel = socket.channel(`client:${id}`, { room: "lobby" }, { durable: true })
+const channel = socket.channel(`client:${id}`, { room: "lobby" })
 channel.join()
 
 channel
-  .push("new_msg", { body }, { durable: true })
+  .push("new_msg", { body })
   .receive("ok", ({ id }) => {})
   .receive("error", ({ reason }) => {})
 
@@ -253,7 +255,7 @@ A durable push is answered `"timeout"` only when its channel is closed (`channel
 ### 2e. Deploying it
 
 - **Pages still on phoenix.js keep working.** They speak V2 frames without a sixth slot, which the serializer reads as before, and channels they join without `phx_durable` behave as plain Phoenix channels: `push_durable/3` still appends to the stream, with no count, and pushes the message to them as a plain push. So do clients on Phoenix's V1 serializer.
-- **A new page that reaches an old pod waits.** An old pod answers its durable join without `phx_durable: true`; the client treats that join as not joined, keeps its durable pushes, and joins again after a backoff until a pod with this library answers.
+- **A new page on a plain Phoenix channel is a plain Phoenix client.** A server without this library, or a channel without `use PhoenixDurableChannel.Channel`, answers the join without `phx_durable: true`, and the channel's pushes are plain pushes. Its join params carry the extra `phx_durable: true`.
 
 ## Differences from phoenix.js 1.7
 
@@ -291,7 +293,7 @@ channel
 channel.on("new_msg", ({ body }) => {})
 ```
 
-New channel options, the third argument of `socket.channel`: `durable`, `after` (the number of the last server message the app already has, a whole number of 0 or more, or `socket.channel` throws; without it the channel receives what is appended after its first join) and `readers` (below).
+New channel options, the third argument of `socket.channel`: `after` (the number of the last server message the app already has, a whole number of 0 or more, or `socket.channel` throws; without it the channel receives what is appended after its first join) and `readers` (below).
 
 ## Tracing
 
@@ -318,7 +320,7 @@ On the server, a wrapper that reads the context from `handle_in/3`'s payload, su
 
 ## How durable messages work
 
-On the wire, a durable message's number is a sixth element of the V2 frame, `[join_ref, ref, topic, event, payload, number]`, and one the server pushes adds its epoch as a seventh. A client opened with `durable` joins with `phx_durable: true`. The server channel assigns `phx_durable` and adds `phx_durable: true` to the join reply, so the client knows the server speaks durable messages. On a channel joined without it, `phx_sync`, `phx_read`, `phx_reader` and any numbered frame are answered `{:error, %{reason: "invalid"}}`, as is a numbered frame whose number is not a positive integer, a `phx_read` with an `after` that is not a number of 0 or more, or on a stream that is not read through the channel.
+On the wire, a durable message's number is a sixth element of the V2 frame, `[join_ref, ref, topic, event, payload, number]`, and one the server pushes adds its epoch as a seventh. The client joins every channel with `phx_durable: true`. The server channel assigns `phx_durable` and adds `phx_durable: true` to the join reply, so the client knows the server speaks durable messages. On a channel joined without it, `phx_sync`, `phx_read`, `phx_reader` and any numbered frame are answered `{:error, %{reason: "invalid"}}`, as is a numbered frame whose number is not a positive integer, a `phx_read` with an `after` that is not a number of 0 or more, or on a stream that is not read through the channel.
 
 Both directions are one list: the topic's stream.
 
@@ -343,7 +345,7 @@ Both directions are one list: the topic's stream.
 - They go to the stream. Right after a durable join, once the topic's earlier process is gone, the server pushes `phx_reader`: where to read them, and `last`, the stream's last number then. A client with no `after` starts after `last`, so nothing durable after its join is missed however late its read opens.
 - A read through the channel pauses while the channel is not joined and starts again after the rejoin, so a read never waits in the socket's buffer. A read from the store's own protocol goes on regardless.
 - A message the store no longer has is skipped: the client delivers the next one it has, logs `<topic> skipped durable messages <from> to <to>, which the store no longer has` through the socket's `logger`, and triggers `phx_skipped` on the channel with `{after, next}`: the numbers after `after` and before `next` are gone, and `next` may not exist yet, so `channel.on("phx_skipped", ...)` can reload what the app shows.
-- A durable channel's join answered `ok` without `phx_durable: true`, as a server without this library answers, is not joined: its pushes wait, the client leaves that join and joins again after a backoff.
+- A join answered `ok` without `phx_durable: true`, as a server without this library answers, makes the channel a plain Phoenix channel until its next join.
 
 ## Stores
 
@@ -386,7 +388,6 @@ Every stream says how its messages reach the client with `delivery/0`. One that 
 
 ```ts
 socket.channel(topic, params, {
-  durable: true,
   readers: { kafka: (published, refresh) => new KafkaStream(published, refresh) },
 })
 ```

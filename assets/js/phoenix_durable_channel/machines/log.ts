@@ -209,17 +209,6 @@ export const logMachine = setup({
         SKIPPED: "syncing",
       },
     },
-    closed: {
-      on: {
-        PUSH: {
-          actions: emit(({ event }) => ({
-            type: "answer" as const,
-            id: event.id,
-            status: "timeout" as const,
-            response: undefined,
-          })),
-        },
-      },
-    },
+    closed: {},
   },
 })

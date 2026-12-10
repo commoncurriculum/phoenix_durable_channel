@@ -45,7 +45,7 @@ test("a socket's routes type each topic's channel: its join, its events, their a
       resolve(response)
     }),
   )
-  expect(joined).toEqual({ joins: 1, params: { hello: "world" } })
+  expect(joined).toEqual({ joins: 1, params: { hello: "world", phx_durable: true } })
 
   const echoed = await new Promise((resolve) =>
     channel.push("echo", { word: "tide" }).receive("ok", (response) => {
@@ -79,19 +79,19 @@ test("an error answer is the event's error", async () => {
 test("a durable event's answers are typed the same way", async () => {
   const socket = openSocket<Routes>()
   socket.connect()
-  const channel = socket.channel(`durable:schema:${name()}`, {}, { durable: true })
+  const channel = socket.channel(`durable:schema:${name()}`, {})
   const joined = await new Promise((resolve) => channel.join().receive("ok", resolve))
   expect(joined).toEqual({ phx_durable: true })
 
   const updates: Array<string> = []
   channel.on("update", ({ body }) => updates.push(body))
   const published = await new Promise((resolve) =>
-    channel.push("publish", { body: "hello" }, { durable: true }).receive("ok", resolve),
+    channel.push("publish", { body: "hello" }).receive("ok", resolve),
   )
   expect(published).toEqual({})
 
   const refused = await new Promise((resolve) =>
-    channel.push("refuse", { reason: "no" }, { durable: true }).receive("error", (response) => {
+    channel.push("refuse", { reason: "no" }).receive("error", (response) => {
       expectTypeOf(response).toEqualTypeOf<{ reason: string }>()
       resolve(response)
     }),

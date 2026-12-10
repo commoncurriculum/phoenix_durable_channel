@@ -24,7 +24,7 @@ function open(
     rejoinAfterMs: (tries) => [50, 200, 500, 1000][tries - 1] ?? 2000,
   })
   socket.connect()
-  const channel = socket.channel(`jepsen:${client}`, {}, { durable: true, after: 0 })
+  const channel = socket.channel(`jepsen:${client}`, {}, { after: 0 })
   const state: Client = {
     socket,
     channel,
@@ -52,7 +52,7 @@ function push(
       resolve({ status, position, response })
     }
     state.channel
-      .push("add", { value, position }, { durable: true })
+      .push("add", { value, position })
       .receive("ok", answer("ok"))
       .receive("error", answer("error"))
       .receive("timeout", answer("timeout"))

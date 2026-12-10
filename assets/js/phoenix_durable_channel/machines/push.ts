@@ -6,6 +6,7 @@ export type PushState = "buffered" | "sent" | ReplyStatus
 
 type PushEvent =
   | { type: "SEND"; ref: string }
+  | { type: "LOGGED" }
   | { type: "REPLY"; status: string; response: unknown }
   | { type: "CONNECTION_LOST" }
   | { type: "CHANNEL_CLOSED" }
@@ -53,6 +54,7 @@ export const pushMachine = setup({
               target: "sent",
               actions: assign({ ref: ({ event }) => event.ref }),
             },
+            LOGGED: "#push.logged",
           },
         },
         sent: {
@@ -77,6 +79,24 @@ export const pushMachine = setup({
             CONNECTION_LOST: "#push.timeout",
           },
         },
+      },
+    },
+    logged: {
+      tags: "sent",
+      on: {
+        REPLY: [
+          {
+            guard: ({ event }) => event.status === "ok",
+            target: "ok",
+            actions: assign({ response: ({ event }) => event.response }),
+          },
+          {
+            guard: ({ event }) => event.status === "error",
+            target: "error",
+            actions: assign({ response: ({ event }) => event.response }),
+          },
+          { target: "timeout" },
+        ],
       },
     },
     ok: { type: "final", tags: "ok", entry: { type: "finish", params: "ok" } },
