@@ -8,7 +8,14 @@ if Code.ensure_loaded?(S2) do
     @envelope 65_536
 
     @impl PhoenixDurableChannel.Stream
-    def child_spec([]), do: Supervisor.child_spec({S2, config()}, id: __MODULE__)
+    def child_spec([]),
+      do:
+        Supervisor.child_spec(
+          {S2,
+           Keyword.validate!(config(), [:basin, :basin_endpoint, :account_endpoint, :token])
+           |> Keyword.put(:name, __MODULE__)},
+          id: __MODULE__
+        )
 
     @impl PhoenixDurableChannel.Stream
     def max_payload_bytes, do: @largest_record - @envelope
@@ -19,7 +26,7 @@ if Code.ensure_loaded?(S2) do
         body: Jason.encode!(%{event: event, payload: payload, received: received})
       }
 
-      case S2.append(config()[:name], socket.topic, [record], fence(socket)) do
+      case S2.append(__MODULE__, socket.topic, [record], fence(socket)) do
         {:ok, %S2.V1.AppendAck{end: %S2.V1.StreamPosition{seq_num: number}}} ->
           number
 
@@ -48,7 +55,7 @@ if Code.ensure_loaded?(S2) do
         }
       ]
 
-      case S2.append(config()[:name], socket.topic, records, match_seq_num: last) do
+      case S2.append(__MODULE__, socket.topic, records, match_seq_num: last) do
         {:ok, %S2.V1.AppendAck{end: %S2.V1.StreamPosition{seq_num: number}}} -> number
         {:error, %S2.Error{code: "seq_num_mismatch"}} -> :moved
         {:error, error} -> raise "S2 refused the count of #{socket.topic}: #{inspect(error)}"
@@ -95,7 +102,7 @@ if Code.ensure_loaded?(S2) do
 
     @doc false
     def last(stream) do
-      case S2.check_tail(config()[:name], stream) do
+      case S2.check_tail(__MODULE__, stream) do
         {:ok, %S2.V1.StreamPosition{seq_num: last}} -> last
         {:error, error} -> raise "S2 refused the tail of #{stream}: #{inspect(error)}"
       end
@@ -111,7 +118,7 @@ if Code.ensure_loaded?(S2) do
 
       counts =
         stream
-        |> records(start, before, :past_tail_raises)
+        |> records(start, before)
         |> Enum.flat_map(fn record ->
           case Jason.decode(record.body) do
             {:ok, %{"received" => received}} when is_integer(received) -> [received]
@@ -127,7 +134,7 @@ if Code.ensure_loaded?(S2) do
 
     @impl PhoenixDurableChannel.Stream
     def read(topic, number, limit) do
-      records = records(topic, number, number + limit, :past_tail_is_empty)
+      records = records(topic, number, number + limit)
 
       messages =
         for %{headers: []} = record <- records do
@@ -140,17 +147,17 @@ if Code.ensure_loaded?(S2) do
         else: messages
     end
 
-    defp records(stream, from, before, past_tail) do
-      case S2.read(config()[:name], stream, seq_num: from, count: before - from, clamp: true) do
+    defp records(stream, from, before) do
+      case S2.read(__MODULE__, stream, seq_num: from, count: before - from, clamp: true) do
         {:ok, %S2.V1.ReadBatch{records: []}} ->
           []
 
         {:ok, %S2.V1.ReadBatch{records: records}} ->
           next = List.last(records).seq_num + 1
           read = Enum.filter(records, fn record -> record.seq_num < before end)
-          if next < before, do: read ++ records(stream, next, before, past_tail), else: read
+          if next < before, do: read ++ records(stream, next, before), else: read
 
-        {:error, %S2.Error{status: 416}} when past_tail == :past_tail_is_empty ->
+        {:error, %S2.Error{status: 416}} ->
           []
 
         {:error, error} ->

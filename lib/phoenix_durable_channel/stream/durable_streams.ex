@@ -7,20 +7,17 @@ if Code.ensure_loaded?(Req) do
     @largest_tested 1_048_576
     @envelope 65_536
 
-    def start_link(options), do: GenServer.start_link(__MODULE__, options, name: __MODULE__)
+    def start_link([]), do: GenServer.start_link(__MODULE__, [], name: __MODULE__)
 
     @impl GenServer
-    def init(options) do
+    def init([]) do
       :ets.new(@table, [:named_table, :public, write_concurrency: true])
 
       {:ok,
        %{
          channels: %{},
          topics: %{},
-         keep_offsets_for:
-           options
-           |> Keyword.validate!(keep_offsets_for: :timer.minutes(5))
-           |> Keyword.fetch!(:keep_offsets_for)
+         keep_offsets_for: Keyword.get(config(), :keep_offsets_for, :timer.minutes(5))
        }}
     end
 
@@ -72,6 +69,9 @@ if Code.ensure_loaded?(Req) do
           {:noreply, state}
       end
     end
+
+    @impl PhoenixDurableChannel.Stream
+    def max_payload_bytes, do: @largest_tested - @envelope
 
     @impl PhoenixDurableChannel.Stream
     def append(socket, event, payload, received) do
@@ -157,76 +157,58 @@ if Code.ensure_loaded?(Req) do
     end
 
     defp read_to_end(topic, kept) do
-      folded =
-        fold(topic, kept.offset, kept, fn message, kept ->
-          if message["number"] > kept.last,
-            do:
-              {:cont,
-               %{kept | last: message["number"], received: message["received"] || kept.received}},
-            else: {:cont, kept}
+      read =
+        topic
+        |> pages(kept.offset)
+        |> Enum.reduce(kept, fn {messages, next}, kept ->
+          messages
+          |> Enum.filter(fn message -> message["number"] > kept.last end)
+          |> Enum.reduce(%{kept | offset: next}, fn message, kept ->
+            %{kept | last: message["number"], received: message["received"] || kept.received}
+          end)
         end)
 
-      case folded do
-        :missing -> raise "Durable Streams has no stream #{topic}"
-        {read, offset} -> %{read | offset: offset, given: read.last}
+      case read do
+        %{offset: "-1"} -> raise "Durable Streams has no stream #{topic}"
+        read -> %{read | given: read.last}
       end
     end
 
     @impl PhoenixDurableChannel.Stream
     def read(topic, number, limit) do
-      folded =
-        fold(topic, "-1", [], fn
-          %{"number" => after_it}, taken when after_it <= number -> {:cont, taken}
-          message, taken when length(taken) + 1 == limit -> {:halt, [message | taken]}
-          message, taken -> {:cont, [message | taken]}
-        end)
-
-      case folded do
-        :missing ->
-          []
-
-        {taken, _offset} ->
-          taken
-          |> Enum.reverse()
-          |> Enum.map(fn message -> {message["number"], message["event"], message["payload"]} end)
-      end
+      topic
+      |> pages("-1")
+      |> Stream.flat_map(fn {messages, _next} -> messages end)
+      |> Stream.drop_while(fn message -> message["number"] <= number end)
+      |> Enum.take(limit)
+      |> Enum.map(fn message -> {message["number"], message["event"], message["payload"]} end)
     end
 
-    defp fold(topic, offset, acc, fun) do
-      response = get(topic, offset)
+    defp pages(topic, offset) do
+      Stream.unfold(offset, fn
+        :up_to_date ->
+          nil
 
-      case response.status do
-        status when status in 200..299 ->
-          next = hd(Req.Response.get_header(response, "stream-next-offset"))
+        offset ->
+          response = get(topic, offset)
 
-          response.body
-          |> Jason.decode!()
-          |> Enum.reduce_while({:cont, acc}, fn message, {:cont, acc} ->
-            case fun.(message, acc) do
-              {:cont, acc} -> {:cont, {:cont, acc}}
-              {:halt, acc} -> {:halt, {:halt, acc}}
-            end
-          end)
-          |> case do
-            {:halt, acc} ->
-              {acc, next}
+          case response.status do
+            status when status in 200..299 ->
+              next = hd(Req.Response.get_header(response, "stream-next-offset"))
 
-            {:cont, acc} ->
-              if Req.Response.get_header(response, "stream-up-to-date") == ["true"],
-                do: {acc, next},
-                else: fold(topic, next, acc, fun)
+              up_to_date =
+                Req.Response.get_header(response, "stream-up-to-date") == ["true"]
+
+              {{Jason.decode!(response.body), next}, if(up_to_date, do: :up_to_date, else: next)}
+
+            404 when offset == "-1" ->
+              nil
+
+            status ->
+              raise "Durable Streams refused a read of #{topic}: HTTP #{status}"
           end
-
-        404 when offset == "-1" ->
-          :missing
-
-        status ->
-          raise "Durable Streams refused a read of #{topic}: HTTP #{status}"
-      end
+      end)
     end
-
-    @impl PhoenixDurableChannel.Stream
-    def max_payload_bytes, do: @largest_tested - @envelope
 
     defp get(topic, offset),
       do:

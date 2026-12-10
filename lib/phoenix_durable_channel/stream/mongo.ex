@@ -13,16 +13,14 @@ if Code.ensure_loaded?(Mongo) do
 
     @doc false
     def start_link do
-      connection =
-        case Keyword.validate!(config(), [:repo, :url, :messages])
-             |> Keyword.take([:repo, :url]) do
-          [repo: _repo] -> []
-          [url: url] -> [{Mongo, name: __MODULE__, url: url}]
-          _ -> raise ArgumentError, "give the Mongo store either a repo or a url"
+      started =
+        case connection() do
+          {:repo, _repo} -> []
+          {:url, url} -> [{Mongo, name: __MODULE__, url: url}]
         end
 
       Supervisor.start_link(
-        connection ++ [%{id: :indexes, start: {__MODULE__, :create_indexes, []}}],
+        started ++ [%{id: :indexes, start: {__MODULE__, :create_indexes, []}}],
         strategy: :rest_for_one
       )
     end
@@ -138,9 +136,19 @@ if Code.ensure_loaded?(Mongo) do
         )
 
     defp topology do
-      case config()[:repo] do
-        nil -> __MODULE__
-        repo -> Ecto.Adapter.lookup_meta(repo.get_dynamic_repo()).pid
+      case connection() do
+        {:repo, repo} -> Ecto.Adapter.lookup_meta(repo.get_dynamic_repo()).pid
+        {:url, _url} -> __MODULE__
+      end
+    end
+
+    defp connection do
+      case config()
+           |> Keyword.validate!([:repo, :url, :messages])
+           |> Keyword.take([:repo, :url]) do
+        [repo: repo] -> {:repo, repo}
+        [url: url] -> {:url, url}
+        _neither_or_both -> raise ArgumentError, "give the Mongo store either a repo or a url"
       end
     end
 

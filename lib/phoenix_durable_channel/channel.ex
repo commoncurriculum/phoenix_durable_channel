@@ -268,8 +268,7 @@ defmodule PhoenixDurableChannel.Channel do
   end
 
   defp read_pages(stream, last, socket) do
-    latest = stream.reader(socket).last
-    epoch = stream.epoch(socket)
+    %{last: latest, epoch: epoch} = stream.reader(socket)
     sent = min(latest, last + @page)
 
     for {number, event, payload} <- stream.read(socket.topic, last, @page), number <= sent do

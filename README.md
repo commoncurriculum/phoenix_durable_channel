@@ -88,7 +88,7 @@ Name the store once, in config:
 config :phoenix_durable_channel, stream: PhoenixDurableChannel.Stream.S2
 ```
 
-`PhoenixDurableChannel.Stream.configured/0` returns it. Every store starts the same way, so your supervisor starts it by that name, after whatever connection it uses:
+`PhoenixDurableChannel.Stream.configured/0` returns it. Every store takes its settings from `config :phoenix_durable_channel, <store module>, ...` and starts the same way, by its module name alone, so your supervisor starts it by that name, after whatever connection it uses:
 
 ```elixir
 children = [MyApp.Repo, PhoenixDurableChannel.Stream.configured(), MyAppWeb.Endpoint]
@@ -102,6 +102,8 @@ children = [MyApp.Repo, PhoenixDurableChannel.Stream.configured(), MyAppWeb.Endp
 | `PhoenixDurableChannel.Stream.S2`             | `s2_client`                                                                                 | an `S2` client for the configured basin  | 1 MiB less 64 KiB     | straight from S2; Phoenix never carries them        |
 | `PhoenixDurableChannel.Stream.DurableStreams` | `req`, and a Durable Streams server such as `durable-streams-cloudflare` on Durable Objects | the cache of where each stream was read  | 1 MiB less 64 KiB     | straight from the Durable Streams server            |
 | `PhoenixDurableChannel.Stream.Memory`         | nothing                                                                                     | the store                                | `:infinity`           | through the channel; one node only, lost on restart |
+
+`Memory` keeps the last `kept` messages of each topic (1000 by default) and forgets a topic no channel has once it goes `forget_after` milliseconds untouched (an hour by default), both set in its config.
 
 `max_payload_bytes/0` is the largest JSON-encoded payload, of a `push_durable/3` or of a durable push's answer, that the store always takes: the store's own limit on one record (a MongoDB document, an S2 record), less 64 KiB for the topic, the event and the rest of the message around the payload. Durable Streams on `wrangler dev` refuses a message of 1.9 MB with a 500, so its limit is the 1 MiB the tests show it takes. A channel that can push more checks against it and sends something smaller instead, such as a page of the payload or a note to fetch it. `Memory` has no limit: `:infinity` sorts above every integer, so `bytes <= max_payload_bytes()` holds for it.
 
@@ -142,7 +144,6 @@ With S2, in `config/runtime.exs`, where `token` is the one the server appends an
 
 ```elixir
 config :phoenix_durable_channel, PhoenixDurableChannel.Stream.S2,
-  name: MyApp.S2,
   basin: "my-basin",
   basin_endpoint: "https://{basin}.b.aws.s2.dev",
   account_endpoint: "https://aws.s2.dev",
@@ -158,7 +159,7 @@ children = [
 ]
 ```
 
-It starts the `S2` client named `name` from this config.
+It starts an `S2` client from this config, named `PhoenixDurableChannel.Stream.S2`.
 
 The library never creates a stream, so make the basin with `create_stream_on_append` and `create_stream_on_read` on. On a basin without them every durable join fails, because the topic's stream is not found.
 
@@ -177,7 +178,7 @@ and in `lib/my_app/application.ex`:
 children = [PhoenixDurableChannel.Stream.DurableStreams, MyAppWeb.Endpoint]
 ```
 
-Each node keeps where it read each topic's stream to, with its last number and handled count, while a channel has the topic and for `keep_offsets_for` (five minutes by default, `{PhoenixDurableChannel.Stream.DurableStreams, keep_offsets_for: :timer.minutes(5)}`) after the topic's last channel leaves. So a reconnect to the same node does not read the stream again from the start. Forgetting drops only this cache, never the stream.
+Each node keeps where it read each topic's stream to, with its last number and handled count, while a channel has the topic and for `keep_offsets_for` (five minutes by default; set `keep_offsets_for:` in its config, in milliseconds) after the topic's last channel leaves. So a reconnect to the same node does not read the stream again from the start. Forgetting drops only this cache, never the stream.
 
 ### 2c. The channel: one `use` line
 

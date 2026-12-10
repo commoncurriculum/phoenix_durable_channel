@@ -6,8 +6,8 @@ defmodule TestServer.Application do
       {Phoenix.PubSub, name: TestServer.PubSub},
       TestServer.Joins,
       TestServer.Traces,
-      {PhoenixDurableChannel.Stream.Memory, kept: 2000, forget_after: 2000},
-      {PhoenixDurableChannel.Stream.DurableStreams, keep_offsets_for: 2000},
+      PhoenixDurableChannel.Stream.Memory,
+      PhoenixDurableChannel.Stream.DurableStreams,
       PhoenixDurableChannel.Stream.S2,
       TestServer.Repo,
       PhoenixDurableChannel.Stream.Mongo,
@@ -167,7 +167,7 @@ defmodule TestServer.Endpoint do
       end)
 
     {:ok, %S2.V1.AppendAck{end: %S2.V1.StreamPosition{seq_num: last}}} =
-      S2.append(PhoenixDurableChannel.Stream.S2.config()[:name], stream, records)
+      S2.append(PhoenixDurableChannel.Stream.S2, stream, records)
 
     Enum.each((last - length(bodies) + 1)..last//1, fn number ->
       :telemetry.execute([:phoenix_durable_channel, :append], %{}, %{
@@ -620,7 +620,7 @@ defmodule TestServer.DurableChannel do
       body: Jason.encode!(%{event: "update", payload: %{body: "late"}})
     }
 
-    case S2.append(PhoenixDurableChannel.Stream.S2.config()[:name], socket.topic, [record],
+    case S2.append(PhoenixDurableChannel.Stream.S2, socket.topic, [record],
            fencing_token: fence
          ) do
       {:ok, %S2.V1.AppendAck{end: %S2.V1.StreamPosition{seq_num: number}}} ->
@@ -644,7 +644,7 @@ defmodule TestServer.DurableChannel do
       body: <<0::64>>
     }
 
-    case S2.append(PhoenixDurableChannel.Stream.S2.config()[:name], socket.topic, [trim]) do
+    case S2.append(PhoenixDurableChannel.Stream.S2, socket.topic, [trim]) do
       {:ok, %S2.V1.AppendAck{end: %S2.V1.StreamPosition{seq_num: number}}} ->
         :telemetry.execute([:phoenix_durable_channel, :append], %{}, %{
           topic: socket.topic,

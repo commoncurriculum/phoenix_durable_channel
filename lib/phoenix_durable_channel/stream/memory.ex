@@ -3,12 +3,17 @@ defmodule PhoenixDurableChannel.Stream.Memory do
   @behaviour PhoenixDurableChannel.Stream.ThroughChannel
   use GenServer
 
-  def start_link(options), do: GenServer.start_link(__MODULE__, options, name: __MODULE__)
+  def start_link([]), do: GenServer.start_link(__MODULE__, [], name: __MODULE__)
 
   @impl GenServer
-  def init(options) do
+  def init([]) do
     :ets.new(__MODULE__, [:named_table, :public, read_concurrency: true])
-    options = Keyword.validate!(options, forget_after: :timer.hours(1), kept: 1000)
+
+    options =
+      :phoenix_durable_channel
+      |> Application.get_env(__MODULE__, [])
+      |> Keyword.validate!(forget_after: :timer.hours(1), kept: 1000)
+
     :timer.send_interval(div(options[:forget_after], 4) + 1, :forget)
 
     {:ok,

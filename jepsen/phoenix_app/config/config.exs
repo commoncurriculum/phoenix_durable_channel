@@ -14,7 +14,6 @@ config :phoenix_durable_channel, PhoenixDurableChannel.Stream.Mongo,
   messages: "messages"
 
 config :phoenix_durable_channel, PhoenixDurableChannel.Stream.S2,
-  name: JepsenServer.S2,
   basin: "phoenix-durable-channel-jepsen",
   basin_endpoint: "http://127.0.0.1:4251",
   account_endpoint: nil,
