@@ -16,6 +16,27 @@ function updates(channel: Channel): Array<string> {
   return bodies
 }
 
+type Frame = [string | null, string | null, string, string, unknown]
+
+async function phoenixJs(name: string, params: object) {
+  const connection = new WebSocket(
+    `${phoenixUrl.replace(/^http/, "ws")}/socket/websocket?vsn=2.0.0`,
+  )
+  const received: Array<Frame> = []
+  connection.onmessage = (message) => received.push(JSON.parse(message.data as string))
+  await new Promise((resolve) => (connection.onopen = resolve))
+  let ref = 0
+  const push = async (event: string, payload: unknown, number?: number) => {
+    const sent = String(++ref)
+    const frame = ["1", sent, name, event, payload]
+    connection.send(JSON.stringify(number === undefined ? frame : [...frame, number]))
+    await waitFor(() => received.some(([, replied]) => replied === sent))
+    return received.find(([, replied]) => replied === sent)?.[4]
+  }
+  const joined = await push("phx_join", params)
+  return { joined, push, received, close: () => connection.close() }
+}
+
 async function ledger(channel: Channel): Promise<unknown> {
   return (await answer(channel.push("ledger"))).response
 }
@@ -28,48 +49,47 @@ describe.each(["memory", "mongo", "s2", "durable-streams"])("with the %s store",
     const socket = openSocket("/socket", fast)
     socket.connect()
     const name = durableTopic("stop")
-    const first = socket.channel(name, params, { durable: true })
+    const first = socket.channel(name, params)
     await join(first)
-    expect(await answer(first.push("action", { body: "stop" }, { durable: true }))).toEqual({
+    expect(await answer(first.push("action", { body: "stop" }))).toEqual({
       status: "ok",
       response: { stopped: true },
     })
     await waitFor(() => first.state === "closed")
 
-    const second = socket.channel(name, params, { durable: true })
+    const second = socket.channel(name, params)
     await join(second)
     expect(await ledger(second)).toEqual({ received: 1, sent: 1 + 2 * recordsPerJoin })
-    expect(
-      await answer(second.push("action", { body: "stop_quietly" }, { durable: true })),
-    ).toEqual({
+    expect(await answer(second.push("action", { body: "stop_quietly" }))).toEqual({
       status: "ok",
       response: {},
     })
     await waitFor(() => second.state === "closed")
 
-    const third = socket.channel(name, params, { durable: true })
+    const third = socket.channel(name, params)
     await join(third)
-    expect(await ledger(third)).toEqual({ received: 2, sent: 2 + 3 * recordsPerJoin })
-    expect(await answer(third.push("action", { body: "stop_ok" }, { durable: true }))).toEqual({
+    expect(await ledger(third)).toEqual({ received: 3, sent: 3 + 3 * recordsPerJoin })
+    expect(await answer(third.push("action", { body: "stop_ok" }))).toEqual({
       status: "ok",
       response: {},
     })
     await waitFor(() => third.state === "closed")
 
-    const fourth = socket.channel(name, params, { durable: true })
+    const fourth = socket.channel(name, params)
     await join(fourth)
-    expect(await ledger(fourth)).toEqual({ received: 3, sent: 3 + 4 * recordsPerJoin })
+    expect(await ledger(fourth)).toEqual({ received: 5, sent: 5 + 4 * recordsPerJoin })
   })
 
-  test("durable messages go both ways once and in order, beside fire-and-forget ones", async () => {
+  test("every push and every server message on a durable channel goes once and in order", async () => {
     const socket = openSocket("/socket", fast)
     socket.connect()
-    const channel = socket.channel(durableTopic("both"), params, { durable: true })
+    const channel = socket.channel(durableTopic("both"), params)
     const seen = updates(channel)
-    channel.join()
+    expect(channel.log).toBeNull()
+    await join(channel)
 
-    const first = channel.push("action", { body: "first" }, { durable: true })
-    const second = channel.push("action", { body: "second" }, { durable: true })
+    const first = channel.push("action", { body: "first" })
+    const second = channel.push("action", { body: "second" })
     expect(channel.log?.status.pending).toBe(2)
     expect(await answer(first)).toEqual({
       status: "ok",
@@ -81,28 +101,28 @@ describe.each(["memory", "mongo", "s2", "durable-streams"])("with the %s store",
     })
     expect(channel.log?.status.pending).toBe(0)
 
-    expect(await answer(channel.push("action", { body: "refuse" }, { durable: true }))).toEqual({
+    expect(await answer(channel.push("action", { body: "refuse" }))).toEqual({
       status: "error",
       response: { reason: "refused" },
     })
-    expect(await answer(channel.push("action", { body: "quiet" }, { durable: true }))).toEqual({
+    expect(await answer(channel.push("action", { body: "quiet" }))).toEqual({
       status: "ok",
       response: {},
     })
-    expect(await answer(channel.push("action", { body: "hibernate" }, { durable: true }))).toEqual({
+    expect(await answer(channel.push("action", { body: "hibernate" }))).toEqual({
       status: "ok",
       response: {},
     })
-    expect(await answer(channel.push("action", { body: "ok" }, { durable: true }))).toEqual({
+    expect(await answer(channel.push("action", { body: "ok" }))).toEqual({
       status: "ok",
       response: {},
     })
-    expect(await answer(channel.push("action", { body: "crash" }, { durable: true }))).toEqual({
+    expect(await answer(channel.push("action", { body: "crash" }))).toEqual({
       status: "error",
       response: { reason: "crashed" },
     })
     expect(channel.state).toBe("joined")
-    expect(await answer(channel.push("action", { body: "number" }, { durable: true }))).toEqual({
+    expect(await answer(channel.push("action", { body: "number" }))).toEqual({
       status: "ok",
       response: { number: 8 },
     })
@@ -119,32 +139,19 @@ describe.each(["memory", "mongo", "s2", "durable-streams"])("with the %s store",
     const fired = nextEvent(channel, "fired")
     channel.push("fire", { hello: "world" })
     expect(await fired).toEqual({ hello: "world" })
-
-    const plain = socket.channel(durableTopic("plain"), params)
-    const plainSeen = updates(plain)
-    await join(plain)
-    expect(() => plain.push("action", {}, { durable: true })).toThrow(
-      "was not opened with { durable: true }",
-    )
-    await answer(plain.push("publish", { body: "plain" }))
-    await waitFor(() => plainSeen.length === 1)
-    expect(plain.log).toBeNull()
-    expect((await answer(plain.push("durable"))).response).toEqual({
-      durable: false,
-    })
   })
 
   test("a reply lost with the connection is sent again, handled once, and answered the same", async () => {
     const socket = openSocket("/socket", fast)
     socket.connect()
-    const channel = socket.channel(durableTopic("lost"), params, { durable: true })
+    const channel = socket.channel(durableTopic("lost"), params)
     const seen = updates(channel)
     await join(channel)
     await answer(channel.push("publish", { body: "before" }))
 
-    const lost = channel.push("action", { body: "lose_reply" }, { durable: true })
+    const lost = channel.push("action", { body: "lose_reply" })
     await waitFor(() => channel.state !== "joined")
-    const waiting = channel.push("action", { body: "while away" }, { durable: true })
+    const waiting = channel.push("action", { body: "while away" })
     await waitFor(() => channel.state === "joined")
 
     expect(await answer(lost)).toEqual({ status: "ok", response: {} })
@@ -153,29 +160,21 @@ describe.each(["memory", "mongo", "s2", "durable-streams"])("with the %s store",
       response: { body: "while away" },
     })
 
-    const refused = channel.push("action", { body: "refuse_and_lose" }, { durable: true })
+    const refused = channel.push("action", { body: "refuse_and_lose" })
     expect(await answer(refused)).toEqual({
       status: "error",
       response: { reason: "refused" },
     })
-    expect(await ledger(channel)).toEqual({ received: 3, sent: 4 + 3 * recordsPerJoin })
+    expect(await ledger(channel)).toEqual({ received: 4, sent: 5 + 3 * recordsPerJoin })
     expect(seen).toEqual(["before"])
-
-    expect(() => channel.push("action", new ArrayBuffer(1), { durable: true })).toThrow(
-      "with a binary payload",
-    )
   })
 
   test("a sync with no answer is tried again; a durable push and a read die with their channel", async () => {
     const socket = openSocket("/socket", { ...fast, timeout: 100 })
     socket.connect()
-    const channel = socket.channel(
-      durableTopic("slow_sync"),
-      { ...params, busy_after_join: true },
-      { durable: true },
-    )
+    const channel = socket.channel(durableTopic("slow_sync"), { ...params, busy_after_join: true })
     join(channel)
-    const action = channel.push("action", { body: "after a slow sync" }, { durable: true })
+    const action = channel.push("action", { body: "after a slow sync" })
     expect(await answer(action)).toEqual({
       status: "ok",
       response: { body: "after a slow sync" },
@@ -184,7 +183,7 @@ describe.each(["memory", "mongo", "s2", "durable-streams"])("with the %s store",
     const reading = socket.channel(
       durableTopic("slow_read"),
       { ...params, stream: "slow" },
-      { durable: true, after: 0 },
+      { after: 0 },
     )
     const seen = updates(reading)
     await join(reading)
@@ -192,7 +191,7 @@ describe.each(["memory", "mongo", "s2", "durable-streams"])("with the %s store",
     await new Promise((resolve) => setTimeout(resolve, 400))
     expect(seen).toEqual([])
     expect(reading.state).toBe("closed")
-    const afterLeave = reading.push("action", { body: "after leave" }, { durable: true })
+    const afterLeave = reading.push("action", { body: "after leave" })
     expect(await answer(afterLeave)).toEqual({
       status: "timeout",
       response: undefined,
@@ -200,24 +199,24 @@ describe.each(["memory", "mongo", "s2", "durable-streams"])("with the %s store",
     expect(reading.log?.status.pending).toBe(0)
 
     const offline = openSocket("/socket", fast)
-    const closing = offline.channel(durableTopic("closing"), params, { durable: true })
+    const closing = offline.channel(durableTopic("closing"), params)
     closing.join()
-    const abandoned = closing.push("action", { body: "never sent" }, { durable: true })
+    const abandoned = closing.push("action", { body: "never sent" })
     closing.leave()
     expect(await answer(abandoned)).toEqual({
       status: "timeout",
       response: undefined,
     })
-    expect(closing.log?.status.pending).toBe(0)
+    expect(closing.log).toBeNull()
   })
 
   test("durable messages work over LongPoll", async () => {
     const socket = openSocket("/socket", { ...fast, transport: LongPoll })
     socket.connect()
-    const channel = socket.channel(durableTopic("longpoll"), params, { durable: true })
+    const channel = socket.channel(durableTopic("longpoll"), params)
     const seen = updates(channel)
     await join(channel)
-    expect(await answer(channel.push("action", { body: "polled" }, { durable: true }))).toEqual({
+    expect(await answer(channel.push("action", { body: "polled" }))).toEqual({
       status: "ok",
       response: { body: "polled" },
     })
@@ -229,12 +228,12 @@ describe.each(["memory", "mongo", "s2", "durable-streams"])("with the %s store",
   test("a message the server could not take is sent again, with the ones after it, in order", async () => {
     const socket = openSocket("/socket", fast)
     socket.connect()
-    const channel = socket.channel(durableTopic("busy"), params, { durable: true })
+    const channel = socket.channel(durableTopic("busy"), params)
     await join(channel)
 
     const order: Array<string> = []
     const pushes = ["busy_once", "second", "third"].map((body) => {
-      const reply = channel.push("action", { body }, { durable: true })
+      const reply = channel.push("action", { body })
       reply.receive("ok", () => order.push(body))
       return reply
     })
@@ -251,12 +250,12 @@ describe.each(["memory", "mongo", "s2", "durable-streams"])("with the %s store",
   test("a message the old connection's process is still running when the client rejoins runs once", async () => {
     const socket = openSocket("/socket", fast)
     socket.connect()
-    const channel = socket.channel(durableTopic("lingering"), params, { durable: true })
+    const channel = socket.channel(durableTopic("lingering"), params)
     await join(channel)
     const room = socket.channel(topic("lingering"))
     await join(room)
 
-    const slow = channel.push("action", { body: "slow" }, { durable: true })
+    const slow = channel.push("action", { body: "slow" })
     await new Promise((resolve) => setTimeout(resolve, 100))
     room.push("kill_transport")
     expect(await answer(slow)).toEqual({
@@ -272,22 +271,22 @@ describe.each(["memory", "mongo", "s2", "durable-streams"])("with the %s store",
     const name = durableTopic("late-join")
     const socket = openSocket("/socket", fast)
     socket.connect()
-    const channel = socket.channel(name, params, { durable: true })
+    const channel = socket.channel(name, params)
     let errors = 0
     channel.onError(() => errors++)
     await join(channel)
-    expect(await answer(channel.push("action", { body: "first" }, { durable: true }))).toEqual({
+    expect(await answer(channel.push("action", { body: "first" }))).toEqual({
       status: "ok",
       response: { body: "first" },
     })
 
     const late = openSocket("/socket", fast)
     late.connect()
-    await join(late.channel(name, params, { durable: true }))
+    await join(late.channel(name, params))
     await new Promise<void>((resolve) => late.disconnect(resolve))
 
     await waitFor(() => errors === 1)
-    const after = channel.push("action", { body: "after" }, { durable: true })
+    const after = channel.push("action", { body: "after" })
     expect(await answer(after)).toEqual({
       status: "ok",
       response: { body: "after" },
@@ -307,16 +306,16 @@ describe.each(["memory", "mongo", "s2", "durable-streams"])("with the %s store",
         }),
     })
     socket.connect()
-    const channel = socket.channel(name, params, { durable: true })
+    const channel = socket.channel(name, params)
     await join(channel)
 
     held = []
     const late = openSocket("/socket", fast)
     late.connect()
-    await join(late.channel(name, params, { durable: true }))
+    await join(late.channel(name, params))
     await new Promise<void>((resolve) => late.disconnect(resolve))
 
-    const crossing = channel.push("action", { body: "crossing" }, { durable: true })
+    const crossing = channel.push("action", { body: "crossing" })
     await new Promise((resolve) => setTimeout(resolve, 200))
     const release = held
     held = null
@@ -332,21 +331,21 @@ describe.each(["memory", "mongo", "s2", "durable-streams"])("with the %s store",
     const name = durableTopic("plain-count")
     const socket = openSocket("/socket", fast)
     socket.connect()
-    const durable = socket.channel(name, params, { durable: true })
+    const durable = socket.channel(name, params)
     await join(durable)
-    expect(await answer(durable.push("action", { body: "first" }, { durable: true }))).toEqual({
+    expect(await answer(durable.push("action", { body: "first" }))).toEqual({
       status: "ok",
       response: { body: "first" },
     })
     await answer(durable.leave())
 
-    const plain = socket.channel(name, params)
-    await join(plain)
+    const plain = await phoenixJs(name, params)
     for (const body of Array.from({ length: 40 }, (_, index) => `plain ${index}`))
-      await answer(plain.push("publish", { body }))
-    await answer(plain.leave())
+      await plain.push("publish", { body })
+    await plain.push("phx_leave", {})
+    plain.close()
 
-    const again = socket.channel(name, params, { durable: true })
+    const again = socket.channel(name, params)
     await join(again)
     expect(await ledger(again)).toMatchObject({ received: 1 })
   })
@@ -354,15 +353,15 @@ describe.each(["memory", "mongo", "s2", "durable-streams"])("with the %s store",
   test("durable messages are all sent at once and answered in order", async () => {
     const socket = openSocket("/socket", fast)
     socket.connect()
-    const channel = socket.channel(durableTopic("window"), params, { durable: true })
+    const channel = socket.channel(durableTopic("window"), params)
+    await join(channel)
     let most = 0
     channel.log?.actor.subscribe((snapshot) => {
       const inFlight = snapshot.context.queue.filter((entry) => entry.sent !== null).length
       most = Math.max(most, inFlight)
     })
-    channel.join()
     const bodies = Array.from({ length: 41 }, (_, index) => String(index + 1))
-    const replies = bodies.map((body) => channel.push("action", { body }, { durable: true }))
+    const replies = bodies.map((body) => channel.push("action", { body }))
     expect(await Promise.all(replies.map(answer))).toEqual(
       bodies.map((body) => ({ status: "ok", response: { body } })),
     )
@@ -377,7 +376,7 @@ describe.each(["memory", "mongo"])("reading from %s", (store) => {
   test("a reconnecting client gets what was published while it was away", async () => {
     const socket = openSocket("/socket", fast)
     socket.connect()
-    const channel = socket.channel(durableTopic("away"), params, { durable: true })
+    const channel = socket.channel(durableTopic("away"), params)
     const seen = updates(channel)
     await join(channel)
     await answer(channel.push("publish", { body: "1" }))
@@ -397,19 +396,19 @@ describe.each(["memory", "mongo"])("reading from %s", (store) => {
     const socket = openSocket("/socket", fast)
     socket.connect()
     const name = durableTopic("after")
-    const earlier = socket.channel(name, params, { durable: true })
+    const earlier = socket.channel(name, params)
     await join(earlier)
     for (const body of ["1", "2", "3"]) await answer(earlier.push("publish_silently", { body }))
     await answer(earlier.leave())
 
-    const fresh = socket.channel(name, { ...params, greet: true }, { durable: true })
+    const fresh = socket.channel(name, { ...params, greet: true })
     const freshSeen = updates(fresh)
     await join(fresh)
     await waitFor(() => freshSeen.length === 1)
     expect(freshSeen).toEqual(["welcome"])
     await answer(fresh.leave())
 
-    const resumed = socket.channel(name, params, { durable: true, after: 2 })
+    const resumed = socket.channel(name, params, { after: 2 })
     const resumedSeen = updates(resumed)
     await join(resumed)
     await waitFor(() => resumedSeen.length === 3)
@@ -419,7 +418,7 @@ describe.each(["memory", "mongo"])("reading from %s", (store) => {
   test("a read of more than a page gets every message, in order", async () => {
     const socket = openSocket("/socket", fast)
     socket.connect()
-    const channel = socket.channel(durableTopic("pages"), params, { durable: true })
+    const channel = socket.channel(durableTopic("pages"), params)
     const seen = updates(channel)
     await join(channel)
     await answer(channel.push("publish_many_silently", { count: 1201 }))
@@ -438,7 +437,7 @@ describe("with the memory store, whose kept messages and replies the test app ca
     })
     socket.connect()
     const name = durableTopic("gap")
-    const channel = socket.channel(name, {}, { durable: true })
+    const channel = socket.channel(name, {})
     const seen = updates(channel)
     const skipped: Array<unknown> = []
     channel.on("phx_skipped", (payload) => skipped.push(payload))
@@ -450,25 +449,25 @@ describe("with the memory store, whose kept messages and replies the test app ca
     await waitFor(() => seen.length === 3)
     expect(seen).toEqual(["1", "2", "3"])
 
-    await answer(channel.push("publish_silently", { body: "4" }))
-    await answer(channel.push("forget"))
+    await answer(channel.push("publish_silently", { body: "4", forget: true }))
     channel.push("publish", { body: "5" })
     channel.push("publish", { body: "6" })
     await waitFor(() => seen.length === 5)
     expect(seen).toEqual(["1", "2", "3", "5", "6"])
-    expect(logs).toContain(`${name} skipped durable messages 5 to 5, which the store no longer has`)
-    expect(skipped).toEqual([{ after: 4, next: 6 }])
+    expect(logs).toContain(`${name} skipped durable messages 8 to 8, which the store no longer has`)
+    expect(skipped).toEqual([{ after: 7, next: 9 }])
     await answer(channel.push("publish", { body: "7" }))
     await waitFor(() => seen.length === 6)
     expect(seen).toEqual(["1", "2", "3", "5", "6", "7"])
 
-    await answer(channel.push("publish_silently", { body: "8" }))
-    await answer(channel.push("forget"))
-    channel.push("kill_transport")
+    const room = socket.channel(topic("gap"))
+    await join(room)
+    await answer(channel.push("publish_silently", { body: "8", forget: true }))
+    room.push("kill_transport")
     await waitFor(() => skipped.length === 2)
     expect(skipped).toEqual([
-      { after: 4, next: 6 },
-      { after: 8, next: 10 },
+      { after: 7, next: 9 },
+      { after: 15, next: 17 },
     ])
     await answer(channel.push("publish", { body: "9" }))
     await waitFor(() => seen.length === 7)
@@ -478,39 +477,41 @@ describe("with the memory store, whose kept messages and replies the test app ca
   test("a ledger reset while its channel lives keeps the channel's count; the next join starts both directions from the ledger's numbers", async () => {
     const socket = openSocket("/socket", fast)
     socket.connect()
-    const channel = socket.channel(durableTopic("reset"), {}, { durable: true })
+    const channel = socket.channel(durableTopic("reset"), {})
     const seen = updates(channel)
     await join(channel)
     await answer(channel.push("publish", { body: "1" }))
     await answer(channel.push("publish", { body: "2" }))
-    await answer(channel.push("action", { body: "1" }, { durable: true }))
+    await answer(channel.push("action", { body: "1" }))
     await waitFor(() => seen.length === 2)
 
     await answer(channel.push("reset"))
-    expect(await answer(channel.push("action", { body: "2" }, { durable: true }))).toEqual({
+    expect(await answer(channel.push("action", { body: "2" }))).toEqual({
       status: "ok",
       response: { body: "2" },
     })
-    expect(await ledger(channel)).toEqual({ received: 2, sent: 1 })
+    expect(await ledger(channel)).toEqual({ received: 5, sent: 2 })
 
+    const room = socket.channel(topic("reset"))
+    await join(room)
     await answer(channel.push("reset"))
-    channel.push("kill_transport")
+    room.push("kill_transport")
     await waitFor(() => channel.state !== "joined")
     await waitFor(() => channel.state === "joined")
-    expect(await answer(channel.push("action", { body: "after" }, { durable: true }))).toEqual({
+    expect(await answer(channel.push("action", { body: "after" }))).toEqual({
       status: "ok",
       response: { body: "after" },
     })
     await answer(channel.push("publish", { body: "1 again" }))
     await waitFor(() => seen.length === 3)
     expect(seen).toEqual(["1", "2", "1 again"])
-    expect(await ledger(channel)).toEqual({ received: 1, sent: 3 })
+    expect(await ledger(channel)).toEqual({ received: 9, sent: 5 })
   })
 
   test("a store that numbers afresh is read from its start, and one read before from where the client got to", async () => {
     const socket = openSocket("/socket", fast)
     socket.connect()
-    const channel = socket.channel(durableTopic("epochs"), {}, { durable: true })
+    const channel = socket.channel(durableTopic("epochs"), {})
     const seen = updates(channel)
     await join(channel)
     await answer(channel.push("publish", { body: "1" }))
@@ -532,32 +533,24 @@ describe("with the memory store, whose kept messages and replies the test app ca
     await waitFor(() => seen.length === 4)
     expect(seen).toEqual(["1", "2", "other 1", "3"])
   })
+})
 
-  test("a server from an earlier deploy, which joins without durable messages, is left and joined again until it logs", async () => {
-    const socket = openSocket("/socket", fast)
-    socket.connect()
-    const room = socket.channel(topic("deploy"))
-    await join(room)
-    const count = async (key: string) =>
-      ((await answer(room.push("count", { key }))).response as { count: number }).count
-    const upgrading = `upgrading:deploy:${Math.random().toString(36).slice(2)}`
-    const channel = socket.channel(upgrading, {}, { durable: true })
-    const refused: Array<unknown> = []
-    channel.join().receive("error", (response) => refused.push(response))
-    const saved = channel.push("action", { body: "saved" }, { durable: true })
-
-    await waitFor(() => refused.length >= 2)
-    expect(refused[0]).toEqual({ reason: "nondurable" })
-    expect(channel.state).not.toBe("joined")
-
-    await answer(room.push("upgrade", { topic: upgrading }))
-    expect(await answer(saved)).toEqual({
-      status: "ok",
-      response: { body: "saved" },
-    })
-    const oldJoins = await count(`old_joins:${upgrading}`)
-    expect(oldJoins).toBeGreaterThanOrEqual(2)
-    await expect.poll(() => count(`old_left:${upgrading}`)).toBe(oldJoins)
+test("a channel the server joins without phx_durable is a plain Phoenix channel: its pushes are sent as they are and nothing is logged", async () => {
+  const socket = openSocket("/socket", fast)
+  socket.connect()
+  const room = socket.channel(topic("plain"))
+  const joining = join(room)
+  const echoed = room.push("echo", { word: "early" })
+  await joining
+  expect(room.log).toBeNull()
+  expect(await answer(echoed)).toEqual({ status: "ok", response: { word: "early" } })
+  expect(await answer(room.push("echo", { word: "tide" }))).toEqual({
+    status: "ok",
+    response: { word: "tide" },
+  })
+  expect(await answer(room.push("slow", { sleep: 200 }, 10))).toEqual({
+    status: "timeout",
+    response: undefined,
   })
 })
 
@@ -574,15 +567,18 @@ test("a node reads a Durable Streams stream from its start once while the topic'
       }
     ).count
   const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+  const counts: Array<number> = []
   const joinAndLeave = async () => {
-    const channel = socket.channel(name, { stream: "durable-streams" }, { durable: true })
+    const channel = socket.channel(name, { stream: "durable-streams" })
     await join(channel)
-    expect(await answer(channel.push("ledger"))).toMatchObject({ response: { received: 1 } })
+    const { received } = (await answer(channel.push("ledger"))).response as { received: number }
+    expect(received).toBe((counts.at(-1) ?? received - 1) + 1)
+    counts.push(received)
     await answer(channel.leave())
   }
-  const first = socket.channel(name, { stream: "durable-streams" }, { durable: true })
+  const first = socket.channel(name, { stream: "durable-streams" })
   await join(first)
-  await answer(first.push("action", { body: "1" }, { durable: true }))
+  await answer(first.push("action", { body: "1" }))
   await answer(first.leave())
   expect(await readsFromStart()).toBe(1)
 
@@ -600,11 +596,11 @@ test("a node reads a Durable Streams stream from its start once while the topic'
 test("a durable push the server handled is answered reply_lost once the client has read past where its answer was, when the store forgot it", async () => {
   const socket = openSocket("/socket", fast)
   socket.connect()
-  const channel = socket.channel(durableTopic("forgotten"), {}, { durable: true })
+  const channel = socket.channel(durableTopic("forgotten"), {})
   await join(channel)
-  const forgotten = channel.push("action", { body: "lose_and_forget_reply" }, { durable: true })
+  const forgotten = channel.push("action", { body: "lose_and_forget_reply" })
   expect(await answer(forgotten)).toEqual({ status: "error", response: { reason: "reply_lost" } })
-  const later = channel.push("action", { body: "later" }, { durable: true })
+  const later = channel.push("action", { body: "later" })
   expect(await answer(later)).toEqual({ status: "ok", response: { body: "later" } })
   expect(await ledger(channel)).toEqual({ received: 2, sent: 4 })
 })
@@ -612,15 +608,15 @@ test("a durable push the server handled is answered reply_lost once the client h
 test("a durable push whose answer the client skipped while joined is answered reply_lost", async () => {
   const socket = openSocket("/socket", fast)
   socket.connect()
-  const channel = socket.channel(durableTopic("skipped-answer"), {}, { durable: true })
+  const channel = socket.channel(durableTopic("skipped-answer"), {})
   let skips = 0
   channel.on("phx_skipped", () => skips++)
   await join(channel)
-  const skipped = channel.push("action", { body: "skip_and_forget_reply" }, { durable: true })
+  const skipped = channel.push("action", { body: "skip_and_forget_reply" })
   expect(await answer(skipped)).toEqual({ status: "error", response: { reason: "reply_lost" } })
   expect(skips).toBe(1)
   expect(channel.state).toBe("joined")
-  const later = channel.push("action", { body: "later" }, { durable: true })
+  const later = channel.push("action", { body: "later" })
   expect(await answer(later)).toEqual({ status: "ok", response: { body: "later" } })
   expect(await ledger(channel)).toEqual({ received: 2, sent: 4 })
 })
@@ -628,9 +624,9 @@ test("a durable push whose answer the client skipped while joined is answered re
 test("a Memory stream keeps what a joined channel received however long the channel stays idle", async () => {
   const socket = openSocket("/socket", fast)
   socket.connect()
-  const channel = socket.channel(durableTopic("idle"), {}, { durable: true })
+  const channel = socket.channel(durableTopic("idle"), {})
   await join(channel)
-  await answer(channel.push("action", { body: "1" }, { durable: true }))
+  await answer(channel.push("action", { body: "1" }))
 
   await new Promise((resolve) => setTimeout(resolve, 3000))
   expect(await ledger(channel)).toMatchObject({ received: 1 })
@@ -648,7 +644,7 @@ test("a channel reads through itself only while joined: rejoins the server refus
       refused: number
     }
   let refuse = false
-  const channel = socket.channel(name, () => ({ stream: "slow", refuse }), { durable: true })
+  const channel = socket.channel(name, () => ({ stream: "slow", refuse }))
   const seen = updates(channel)
   await join(channel)
   await expect.poll(async () => (await counts()).reads).toBe(1)
@@ -669,7 +665,7 @@ test("a channel reads through itself only while joined: rejoins the server refus
 test("a Memory stream that lost a topic's row gives every read of it one epoch", async () => {
   const socket = openSocket("/socket", fast)
   socket.connect()
-  const channel = socket.channel(durableTopic("lost"), {}, { durable: true })
+  const channel = socket.channel(durableTopic("lost"), {})
   await join(channel)
   await answer(channel.push("publish", { body: "1" }))
   await answer(channel.push("reset"))
@@ -682,7 +678,7 @@ test("a Memory stream that lost a topic's row gives every read of it one epoch",
 test("a store that numbers afresh while the channel stays joined is read again from its start", async () => {
   const socket = openSocket("/socket", fast)
   socket.connect()
-  const channel = socket.channel(durableTopic("afresh"), {}, { durable: true })
+  const channel = socket.channel(durableTopic("afresh"), {})
   const seen = updates(channel)
   const skipped: Array<unknown> = []
   channel.on("phx_skipped", (payload) => skipped.push(payload))
@@ -706,7 +702,7 @@ test("a store that numbers afresh before a topic's first message is read once, a
   const name = durableTopic("afresh at the start")
   const reads = async () =>
     ((await answer(room.push("counts", { topic: name }))).response as { reads: number }).reads
-  const channel = socket.channel(name, { stream: "slow" }, { durable: true })
+  const channel = socket.channel(name, { stream: "slow" })
   const seen = updates(channel)
   await join(channel)
   await expect.poll(reads).toBe(1)
@@ -743,6 +739,23 @@ test("a channel joined over Phoenix's V1 serializer gets each durable push as a 
   })
 })
 
+test("a phoenix.js client, which joins without phx_durable, gets a plain channel: plain replies and each durable push as a plain push", async () => {
+  const name = durableTopic("phoenix.js")
+  const client = await phoenixJs(name, {})
+  expect(client.joined).toEqual({ status: "ok", response: {} })
+  expect(await client.push("durable", {})).toEqual({ status: "ok", response: { durable: false } })
+  await client.push("publish", { body: "plain" })
+  await waitFor(() => client.received.some(([, , , event]) => event === "update"))
+  client.close()
+  expect(client.received.find(([, , , event]) => event === "update")).toEqual([
+    "1",
+    null,
+    name,
+    "update",
+    { body: "plain" },
+  ])
+})
+
 test("a live read past the stream's last number ends on a message from another epoch, and delivers it", async () => {
   const socket = openSocket("/socket", fast)
   socket.connect()
@@ -751,7 +764,7 @@ test("a live read past the stream's last number ends on a message from another e
   const name = durableTopic("afresh ahead")
   const reads = async () =>
     ((await answer(room.push("counts", { topic: name }))).response as { reads: number }).reads
-  const channel = socket.channel(name, { stream: "slow" }, { durable: true, after: 3 })
+  const channel = socket.channel(name, { stream: "slow" }, { after: 3 })
   const seen = updates(channel)
   await join(channel)
   await expect.poll(reads).toBe(1)
@@ -766,7 +779,7 @@ test("a live read past the stream's last number ends on a message from another e
 test("a push in another epoch whose number is next in line ends the read, and what that epoch kept before it is delivered", async () => {
   const socket = openSocket("/socket", fast)
   socket.connect()
-  const channel = socket.channel(durableTopic("epoch gap"), {}, { durable: true })
+  const channel = socket.channel(durableTopic("epoch gap"), {})
   const seen = updates(channel)
   await join(channel)
   await answer(channel.push("publish", { body: "1" }))
@@ -787,13 +800,15 @@ test("a live message at or before an `after` beyond the stream's last number is 
   const name = durableTopic("ahead")
   const reads = async () =>
     ((await answer(room.push("counts", { topic: name }))).response as { reads: number }).reads
-  const channel = socket.channel(name, { stream: "slow" }, { durable: true, after: 4 })
+  const channel = socket.channel(name, { stream: "slow" }, { after: 4 })
   const seen = updates(channel)
   await join(channel)
   await expect.poll(reads).toBe(1)
   await new Promise((resolve) => setTimeout(resolve, 500))
 
-  for (const body of ["1", "2", "3", "4"]) await answer(channel.push("publish", { body }))
+  const publisher = socket.channel(topic("publisher"))
+  await join(publisher)
+  await answer(publisher.push("publish_to", { topic: name, bodies: ["1", "2", "3", "4"] }))
   await waitFor(() => seen.length === 1)
   expect(seen).toEqual(["4"])
   expect(await reads()).toBe(1)
@@ -804,12 +819,12 @@ test("an `after` that is not a whole number of 0 or more is refused when the cha
   const socket = openSocket("/socket", { ...fast, logger: (_kind, message) => logs.push(message) })
   socket.connect()
   for (const after of [-1, 1.5, Number.NaN])
-    expect(() => socket.channel(durableTopic("after"), {}, { durable: true, after })).toThrow(
+    expect(() => socket.channel(durableTopic("after"), {}, { after })).toThrow(
       `after ${after}, which is not a whole number of 0 or more`,
     )
 
   const name = durableTopic("unreadable")
-  const channel = socket.channel(name, { stream: "unreadable" }, { durable: true })
+  const channel = socket.channel(name, { stream: "unreadable" })
   await join(channel)
   await waitFor(() => logs.filter((line) => line === `${name} could not read after 0`).length >= 2)
   expect(channel.state).toBe("joined")
@@ -819,31 +834,17 @@ test("a durable request on a channel joined without durable messages, or a read 
   const socket = openSocket("/socket", fast)
   socket.connect()
   const invalid = { status: "error", response: { reason: "invalid" } }
-  const name = durableTopic("plain")
-  const plain = socket.channel(name)
-  await join(plain)
-  expect(await answer(plain.push("phx_sync"))).toEqual(invalid)
-  expect(await answer(plain.push("phx_read", { after: 0 }))).toEqual(invalid)
-  expect(await answer(plain.push("phx_reader"))).toEqual(invalid)
-  const replies: Array<unknown> = []
-  socket.onMessage((message) => {
-    if (message.topic === name && message.ref === "durable-frame") replies.push(message.payload)
-  })
-  socket.push({
-    topic: name,
-    event: "action",
-    payload: { body: "1" },
-    ref: "durable-frame",
-    join_ref: plain.joinRef(),
-    number: 1,
-  })
-  await waitFor(() => replies.length === 1)
-  expect(replies).toEqual([invalid])
+  const plain = await phoenixJs(durableTopic("plain"), {})
+  expect(await plain.push("phx_sync", {})).toEqual(invalid)
+  expect(await plain.push("phx_read", { after: 0 })).toEqual(invalid)
+  expect(await plain.push("phx_reader", {})).toEqual(invalid)
+  expect(await plain.push("action", { body: "1" }, 1)).toEqual(invalid)
+  plain.close()
 
-  const durable = socket.channel(durableTopic("durable"), {}, { durable: true })
+  const durable = socket.channel(durableTopic("durable"), {})
   await join(durable)
   expect(await answer(durable.push("phx_read", { after: -1 }))).toEqual(invalid)
-  const elsewhere = socket.channel(durableTopic("s2"), { stream: "s2" }, { durable: true })
+  const elsewhere = socket.channel(durableTopic("s2"), { stream: "s2" })
   await join(elsewhere)
   expect(await answer(elsewhere.push("phx_read", { after: 0 }))).toEqual(invalid)
 })
@@ -853,62 +854,60 @@ test("an S2 command record at the stream's tail leaves the count where the last 
   const params = { stream: "s2" }
   const socket = openSocket("/socket", fast)
   socket.connect()
-  const channel = socket.channel(name, params, { durable: true })
+  const channel = socket.channel(name, params)
   await join(channel)
-  expect(await answer(channel.push("action", { body: "first" }, { durable: true }))).toEqual({
+  expect(await answer(channel.push("action", { body: "first" }))).toEqual({
     status: "ok",
     response: { body: "first" },
   })
   expect((await answer(channel.push("trim_nothing"))).status).toBe("ok")
   await answer(channel.leave())
 
-  const again = socket.channel(name, params, { durable: true })
+  const again = socket.channel(name, params)
   await join(again)
-  expect(await ledger(again)).toEqual({ received: 1, sent: 6 })
+  expect(await ledger(again)).toEqual({ received: 2, sent: 7 })
 })
 
 test("on S2 an append carrying the fencing token of a join a later join replaced is refused, and the channel goes on", async () => {
   const socket = openSocket("/socket", fast)
   socket.connect()
-  const channel = socket.channel(durableTopic("fenced"), { stream: "s2" }, { durable: true })
+  const channel = socket.channel(durableTopic("fenced"), { stream: "s2" })
   await join(channel)
+  const room = socket.channel(topic("fenced"))
+  await join(room)
   const fence = ((await answer(channel.push("fence"))).response as { fence: string }).fence
   expect((await answer(channel.push("append_fenced", { fence }))).response).toEqual({
-    appended: 3,
+    appended: 4,
   })
 
-  channel.push("kill_transport")
+  room.push("kill_transport")
   await waitFor(() => channel.state !== "joined")
   await waitFor(() => channel.state === "joined")
   expect((await answer(channel.push("fence"))).response).not.toEqual({ fence })
   expect((await answer(channel.push("append_fenced", { fence }))).response).toEqual({
     refused: "fencing_token_mismatch",
   })
-  expect(await answer(channel.push("action", { body: "after" }, { durable: true }))).toEqual({
+  expect(await answer(channel.push("action", { body: "after" }))).toEqual({
     status: "ok",
     response: { body: "after" },
   })
-  expect(await ledger(channel)).toEqual({ received: 1, sent: 6 })
+  expect(await ledger(channel)).toEqual({ received: 5, sent: 10 })
 })
 
 test("a join whose count record another append beat reads the stream again and counts after it", async () => {
   const socket = openSocket("/socket", fast)
   socket.connect()
-  const channel = socket.channel(
-    durableTopic("contended"),
-    { stream: "contended" },
-    { durable: true },
-  )
+  const channel = socket.channel(durableTopic("contended"), { stream: "contended" })
   const seen = updates(channel)
   await join(channel)
   await waitFor(() => seen.length === 1)
   expect(seen).toEqual(["between"])
   expect(await ledger(channel)).toEqual({ received: 0, sent: 2 })
-  expect(await answer(channel.push("action", { body: "first" }, { durable: true }))).toEqual({
+  expect(await answer(channel.push("action", { body: "first" }))).toEqual({
     status: "ok",
     response: { body: "first" },
   })
-  expect(await ledger(channel)).toEqual({ received: 1, sent: 3 })
+  expect(await ledger(channel)).toEqual({ received: 2, sent: 4 })
 })
 
 test("the count is read from the newest message that has one, past S2 reads cut short by size", async () => {
@@ -916,33 +915,33 @@ test("the count is read from the newest message that has one, past S2 reads cut 
   const params = { stream: "s2" }
   const socket = openSocket("/socket", fast)
   socket.connect()
-  const channel = socket.channel(name, params, { durable: true })
+  const channel = socket.channel(name, params)
   await join(channel)
-  await answer(channel.push("action", { body: "first" }, { durable: true }))
+  await answer(channel.push("action", { body: "first" }))
   await answer(channel.push("publish_large"))
   await answer(channel.push("publish_large"))
-  expect(await answer(channel.push("action", { body: "second" }, { durable: true }))).toEqual({
+  expect(await answer(channel.push("action", { body: "second" }))).toEqual({
     status: "ok",
     response: { body: "second" },
   })
   await answer(channel.leave())
 
-  const again = socket.channel(name, params, { durable: true })
+  const again = socket.channel(name, params)
   await join(again)
-  expect(await ledger(again)).toEqual({ received: 2, sent: 8 })
+  expect(await ledger(again)).toEqual({ received: 4, sent: 10 })
 })
 
-test("push_durable refuses phx_reply, the event of a reply, and the channel rejoins", async () => {
+test("push_durable refuses phx_reply, the event of a reply, and the push that asked for it is answered crashed", async () => {
   const socket = openSocket("/socket", fast)
   socket.connect()
-  const channel = socket.channel(durableTopic("reserved"), {}, { durable: true })
+  const channel = socket.channel(durableTopic("reserved"), {})
   const seen = updates(channel)
-  let errors = 0
-  channel.onError(() => errors++)
   await join(channel)
-  channel.push("publish_event", { event: "phx_reply" })
-  await waitFor(() => errors === 1)
-  await waitFor(() => channel.state === "joined")
+  expect(await answer(channel.push("publish_event", { event: "phx_reply" }))).toEqual({
+    status: "error",
+    response: { reason: "crashed" },
+  })
+  expect(channel.state).toBe("joined")
   await answer(channel.push("publish", { body: "after" }))
   await waitFor(() => seen.length === 1)
   expect(seen).toEqual(["after"])
@@ -955,7 +954,7 @@ test("a phx_reply in the stream that is not an answer is logged and passed, and 
     logger: (...entry: unknown[]) => logged.push(entry),
   })
   socket.connect()
-  const channel = socket.channel(durableTopic("malformed-reply"), {}, { durable: true })
+  const channel = socket.channel(durableTopic("malformed-reply"), {})
   const seen = updates(channel)
   await join(channel)
   await answer(channel.push("append_unpushed", { event: "phx_reply", payload: { body: "app" } }))
@@ -966,7 +965,7 @@ test("a phx_reply in the stream that is not an answer is logged and passed, and 
     `${channel.topic} passed a phx_reply that is not an answer`,
     { body: "app" },
   ])
-  expect(await answer(channel.push("action", { body: "later" }, { durable: true }))).toEqual({
+  expect(await answer(channel.push("action", { body: "later" }))).toEqual({
     status: "ok",
     response: { body: "later" },
   })

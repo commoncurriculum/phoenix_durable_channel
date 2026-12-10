@@ -17,25 +17,25 @@ test.each(["memory", "mongo", "s2", "durable-streams"])(
     const params = { stream: store }
     const socket = openSocket("/socket", fast)
     socket.connect()
-    const channel = socket.channel(topic, params, { durable: true, after: 0 })
+    const channel = socket.channel(topic, params, { after: 0 })
     const seen = updates(channel)
     await join(channel)
     expect((await answer(channel.push("publish", { body: "before" }))).status).toBe("ok")
 
-    expect(await answer(channel.push("action", { body: "first" }, { durable: true }))).toEqual({
+    expect(await answer(channel.push("action", { body: "first" }))).toEqual({
       status: "ok",
       response: { body: "first" },
     })
 
-    const lost = channel.push("action", { body: "lose_reply" }, { durable: true })
+    const lost = channel.push("action", { body: "lose_reply" })
     await waitFor(() => channel.state !== "joined")
-    const waiting = channel.push("action", { body: "while away" }, { durable: true })
+    const waiting = channel.push("action", { body: "while away" })
     expect(await answer(lost)).toEqual({ status: "ok", response: {} })
     expect(await answer(waiting)).toEqual({
       status: "ok",
       response: { body: "while away" },
     })
-    const refused = channel.push("action", { body: "refuse_and_lose" }, { durable: true })
+    const refused = channel.push("action", { body: "refuse_and_lose" })
     expect(await answer(refused)).toEqual({
       status: "error",
       response: { reason: "refused" },
@@ -48,11 +48,11 @@ test.each(["memory", "mongo", "s2", "durable-streams"])(
     await new Promise<void>((resolve) => socket.disconnect(resolve))
     const again = openSocket("/socket", fast)
     again.connect()
-    const resumed = again.channel(topic, params, { durable: true, after: 2 })
+    const resumed = again.channel(topic, params, { after: 2 })
     await join(resumed)
-    expect(await answer(resumed.push("action", { body: "number" }, { durable: true }))).toEqual({
+    expect(await answer(resumed.push("action", { body: "number" }))).toEqual({
       status: "ok",
-      response: { number: 5 },
+      response: { number: 7 },
     })
   },
 )
