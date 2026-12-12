@@ -341,6 +341,8 @@ Faults: partitions between nodes, `kill -9`, `SIGSTOP`, and cutting a node off f
 - it was delivered exactly its stream: every message once, in order, none missing;
 - no push was answered with an error.
 
+After faults stop, Jepsen waits up to 120 seconds for outstanding replies. The durable checker reports the number still waiting as `:pending-count`. If any remain, an otherwise passing result is `:unknown`. A detected violation still fails the check.
+
 A push may be in the stream twice in a row, when its channel process died between running it and appending its answer; the checker counts these as `:reruns`. Results are in `jepsen/store`. It needs Docker, and Leiningen from `jepsen/mise.toml`.
 
 ## Formal verification

@@ -170,12 +170,14 @@
     (nth (:clients test) (mod thread (count (:clients test))))))
 
 (defn wait-until!
-  [timeout-ms done?]
+  [timeout-ms observe done?]
   (let [deadline (+ (System/currentTimeMillis) timeout-ms)]
     (loop []
-      (when-not (or (done?) (> (System/currentTimeMillis) deadline))
-        (Thread/sleep 500)
-        (recur)))))
+      (let [value (observe)]
+        (if (or (done? value) (> (System/currentTimeMillis) deadline))
+          value
+          (do (Thread/sleep 500)
+              (recur)))))))
 
 (defrecord Client []
   client/Client
@@ -201,16 +203,17 @@
             (assoc op :type :info :client name :error :timeout)))
 
         :read
-        (do (wait-until! 120000 #(zero? (driver! "/unanswered" {} 10000)))
-            (let [streams (into {} (map (juxt identity #(read-stream test %)) (:clients test)))]
-              (wait-until! 60000 (fn []
-                                   (let [delivered (driver! "/delivered" {} 10000)]
-                                     (every? #(= (count (streams %)) (count (get delivered (keyword %))))
-                                             (:clients test)))))
-              (assoc op
-                     :type :ok
-                     :value {:streams streams
-                             :delivered (update-keys (driver! "/delivered" {} 10000) clojure.core/name)}))))))
+        (let [pending (wait-until! 120000 #(driver! "/unanswered" {} 10000) zero?)
+              streams (into {} (map (juxt identity #(read-stream test %)) (:clients test)))]
+          (wait-until! 60000 #(driver! "/delivered" {} 10000)
+                       (fn [delivered]
+                         (every? #(= (count (streams %)) (count (get delivered (keyword %))))
+                                 (:clients test))))
+          (assoc op
+                 :type :ok
+                 :value {:streams streams
+                         :pending-count pending
+                         :delivered (update-keys (driver! "/delivered" {} 10000) clojure.core/name)})))))
   (teardown! [_ _test])
   (close! [_ _test]))
 
@@ -250,8 +253,12 @@
                                                       (get-in read [:delivered %])
                                                       (by-client %))
                                     (:clients test)))]
-        {:valid? (and (some? read) (empty? problems) (empty? failed))
+        {:valid? (cond
+                   (or (nil? read) (seq problems) (seq failed)) false
+                   (= 0 (:pending-count read)) true
+                   :else :unknown)
          :read? (some? read)
+         :pending-count (:pending-count read)
          :acknowledged-count (count (filter #(= :ok (:type %)) completions))
          :handled-count (reduce + (map #(count (dedupe-adjacent %)) (vals (:streams read))))
          :reruns (reduce + (map #(- (count %) (count (dedupe-adjacent %))) (vals (:streams read))))

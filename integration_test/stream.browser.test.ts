@@ -138,6 +138,23 @@ test("an app reads a store the client has no reader for with its own, and withou
   expect((await joinedReader(unread)).type).toBe("elsewhere")
   await waitFor(() => logs.includes('no reader for the store "elsewhere"'))
 
+  const push = unread.push("action", { body: "unread" }, { durable: true })
+  let answered = false
+  const reply = answer(push).then((result) => {
+    answered = true
+    return result
+  })
+  await expect.poll(() => answer(unread.push("ledger"))).toMatchObject({
+    status: "ok",
+    response: { received: 1 },
+  })
+  expect(unread.state).toBe("joined")
+  expect(unread.log?.status.pending).toBe(1)
+  expect(answered).toBe(false)
+  expect((await answer(unread.leave())).status).toBe("ok")
+  expect(await reply).toEqual({ status: "timeout", response: undefined })
+  expect(unread.log?.status.pending).toBe(0)
+
   const topic = durableTopic("elsewhere")
   const channel = socket.channel(
     topic,
@@ -417,6 +434,40 @@ test("a Durable Streams read without a token is refused, and fails", async () =>
   await waitFor(() => refused.failures.length === 1)
   expect(refused.failures).toEqual([401])
   expect(refused.delivered).toEqual([])
+})
+
+test("a Durable Streams read token reads only its own topic", async () => {
+  const socket = openSocket("/socket", fast)
+  socket.connect()
+  const readOwnTopic = async (body: string) => {
+    const channel = socket.channel(
+      durableTopic(body),
+      { stream: "durable-streams" },
+      { durable: true },
+    )
+    const published = await joinedReader(channel)
+    await publish(channel, body)
+    const reader = { url: String(published["url"]), token: String(published["token"]) }
+    const own = collect(new DurableStream(reader), 0)
+    try {
+      await waitFor(() => own.delivered.length >= 2 || own.failures.length > 0)
+      expect(own.failures).toEqual([])
+      expect(own.delivered[1]).toEqual({ number: 2, event: "update", payload: { body } })
+      return reader
+    } finally {
+      own.stop()
+    }
+  }
+  const first = await readOwnTopic("first")
+  const second = await readOwnTopic("second")
+  const other = collect(new DurableStream({ url: second.url, token: first.token }), 0)
+  try {
+    await waitFor(() => other.failures.length > 0 || other.delivered.length > 0)
+    expect(other.delivered).toEqual([])
+    expect([401, 403]).toContain(other.failures[0])
+  } finally {
+    other.stop()
+  }
 })
 
 test("a read token that expired is fetched again, and asked for again when the answer is late", async () => {

@@ -4,9 +4,6 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
-patchedDependencies:
-  '@durable-streams-cloudflare/server': 0820cea5ed7e6b7a616087b50c6c829d1d0a86ecc636312571d9d83985e89aa1
-
 importers:
 
   .:
@@ -37,8 +34,8 @@ importers:
         specifier: ^4.20260702.1
         version: 4.20260702.1
       '@durable-streams-cloudflare/server':
-        specifier: git+https://github.com/commoncurriculum/durable-streams-cloudflare.git#9e9481380662491c16ec4656d093ed0559f49fd1&path:packages/server
-        version: https://codeload.github.com/commoncurriculum/durable-streams-cloudflare/tar.gz/9e9481380662491c16ec4656d093ed0559f49fd1#path:packages/server(patch_hash=0820cea5ed7e6b7a616087b50c6c829d1d0a86ecc636312571d9d83985e89aa1)(@cloudflare/workers-types@4.20260702.1)(@standard-schema/spec@1.1.0)(effect@3.22.4)
+        specifier: git+https://github.com/commoncurriculum/durable-streams-cloudflare.git#e3a00031754e4692444931a569d407655a16e41a&path:packages/server
+        version: https://codeload.github.com/commoncurriculum/durable-streams-cloudflare/tar.gz/e3a00031754e4692444931a569d407655a16e41a#path:packages/server(@cloudflare/workers-types@4.20260702.1)(@standard-schema/spec@1.1.0)(effect@3.22.4)
       '@jest/globals':
         specifier: ^30.5.2
         version: 30.5.2
@@ -833,8 +830,8 @@ packages:
     resolution: {integrity: sha512-OoKoR0f76dCY666JlcbhmVTs2drYj1GUXZTYTcbUgJjh9Nv41aFfZ21bPQTERm5+L5cBDo466NltB2lplS5GBw==}
     engines: {node: '>=20.19.0'}
 
-  '@durable-streams-cloudflare/server@https://codeload.github.com/commoncurriculum/durable-streams-cloudflare/tar.gz/9e9481380662491c16ec4656d093ed0559f49fd1#path:packages/server':
-    resolution: {gitHosted: true, path: packages/server, tarball: https://codeload.github.com/commoncurriculum/durable-streams-cloudflare/tar.gz/9e9481380662491c16ec4656d093ed0559f49fd1}
+  '@durable-streams-cloudflare/server@https://codeload.github.com/commoncurriculum/durable-streams-cloudflare/tar.gz/e3a00031754e4692444931a569d407655a16e41a#path:packages/server':
+    resolution: {gitHosted: true, path: packages/server, tarball: https://codeload.github.com/commoncurriculum/durable-streams-cloudflare/tar.gz/e3a00031754e4692444931a569d407655a16e41a}
     version: 0.8.0
     peerDependencies:
       '@cloudflare/workers-types': '>=4'
@@ -4297,7 +4294,7 @@ snapshots:
 
   '@csstools/css-tokenizer@4.0.2': {}
 
-  '@durable-streams-cloudflare/server@https://codeload.github.com/commoncurriculum/durable-streams-cloudflare/tar.gz/9e9481380662491c16ec4656d093ed0559f49fd1#path:packages/server(patch_hash=0820cea5ed7e6b7a616087b50c6c829d1d0a86ecc636312571d9d83985e89aa1)(@cloudflare/workers-types@4.20260702.1)(@standard-schema/spec@1.1.0)(effect@3.22.4)':
+  '@durable-streams-cloudflare/server@https://codeload.github.com/commoncurriculum/durable-streams-cloudflare/tar.gz/e3a00031754e4692444931a569d407655a16e41a#path:packages/server(@cloudflare/workers-types@4.20260702.1)(@standard-schema/spec@1.1.0)(effect@3.22.4)':
     dependencies:
       '@cloudflare/workers-types': 4.20260702.1
       '@hono/standard-validator': 0.2.3(@standard-schema/spec@1.1.0)(hono@4.13.14)

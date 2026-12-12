@@ -2,6 +2,3 @@ allowBuilds:
   "@parcel/watcher": false
   esbuild: true
   workerd: true
-
-patchedDependencies:
-  "@durable-streams-cloudflare/server": patches/@durable-streams-cloudflare__server.patch

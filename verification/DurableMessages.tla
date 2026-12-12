@@ -19,6 +19,7 @@ VARIABLES
     sync,
     reader,
     answers,
+    timedOutWhileOpen,
     pushes,
     toServer,
     toClient,
@@ -45,8 +46,9 @@ clientVars == <<connection, open, gens, joinGen, channel, lg, sync, reader, answ
 serverVars == <<chan, proc, registered, lock, inflight, published>>
 storeVars == <<stream, epoch, trimmed, saved>>
 historyVars == <<handled, faults, crashes, forgot, reset, stops>>
-vars == <<clientVars, toServer, toClient, serverOpen, serverVars, storeVars, historyVars, logged>>
-View == <<clientVars, toServer, toClient, serverOpen, serverVars, storeVars, historyVars>>
+protocolVars == <<clientVars, toServer, toClient, serverOpen, serverVars, storeVars, historyVars, logged>>
+vars == <<protocolVars, timedOutWhileOpen>>
+View == <<clientVars, toServer, toClient, serverOpen, serverVars, storeVars, historyVars, timedOutWhileOpen>>
 
 NoProcess == [state |-> "none", conn |-> 0, received |-> 0, mailbox |-> <<>>, running |-> <<>>,
               counted |-> FALSE]
@@ -65,6 +67,7 @@ Init ==
     /\ sync = [id |-> 0, live |-> FALSE]
     /\ reader = NoReader
     /\ answers = <<>>
+    /\ timedOutWhileOpen = FALSE
     /\ pushes = 0
     /\ toServer = [c \in Connections |-> <<>>]
     /\ toClient = [c \in Connections |-> <<>>]
@@ -164,7 +167,7 @@ ApplySync(l, received, last) ==
 
 Log(l, e) ==
     CASE e.type = "PUSH" ->
-             IF l.state = "closed"
+             IF l.state = "closed" \/ (Broken = "earlyTimeout" /\ l.state = "synced")
              THEN [lg |-> l, sends |-> <<>>, answered |-> <<[id |-> e.id, status |-> "timeout"]>>,
                    sync |-> FALSE]
              ELSE LET queued == [l EXCEPT !.queue = Append(l.queue, [id |-> e.id, num |-> 0, syncs |-> 0])]
@@ -783,10 +786,15 @@ Faults ==
     \/ \E g \in Joins : ProcessCrashes(g) \/ ReplaceKills(g)
     \/ StoreForgets \/ StoreStartsAgain \/ StoreGoesBack \/ LateAppendLands \/ LateAppendRefused
 
-Next == Progress \/ Faults \/ AppPushes \/ AppLeaves \/ ReaderReports \/ OtherAppends
+Step == Progress \/ Faults \/ AppPushes \/ AppLeaves \/ ReaderReports \/ OtherAppends
     \/ \E c \in Connections : ServerRefusesJoin(c) \/ \E g \in Joins : AppPublishes(g)
 
-Spec == Init /\ [][Next]_vars /\ WF_vars(Progress)
+Next ==
+    /\ Step
+    /\ timedOutWhileOpen' = (channel' # "closed" /\
+           \E i \in (Len(answers) + 1)..Len(answers') : answers'[i].status = "timeout")
+
+Spec == Init /\ [][Next]_vars /\ WF_protocolVars(Progress)
 
 ---------------------------------------------------------------------------
 
@@ -799,6 +807,8 @@ Duplicates == Len(handled) - Cardinality({handled[i].id : i \in DOMAIN handled})
 HandledOnceUnlessCrashed == reset = "no" /\ forgot # "count" => Duplicates <= crashes
 
 AnsweredOnce == \A i, j \in DOMAIN answers : i < j => answers[i].id # answers[j].id
+
+TimeoutOnlyWhenClosed == ~timedOutWhileOpen
 
 AnsweredAsHandled ==
     reset = "no" =>
