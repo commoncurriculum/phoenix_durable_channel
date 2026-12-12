@@ -19,8 +19,8 @@ tlc() {
 
 failures=0
 
-check() {
-  local module="$1" constants="$2" liveness="${3:-$2}"
+check_model() {
+  local module="$1"
   echo "$module, the code as it is: every rule holds"
   cp "$here/$module.cfg" "$work/$module-as-is.cfg"
   if ! out="$(tlc "$module" "$module-as-is.cfg")" || ! grep -q "No error has been found" <<<"$out"; then
@@ -39,7 +39,30 @@ check() {
     fi
     grep "distinct states found" <<<"$out"
   fi
+}
+
+group="${1:-all}"
+case "$group" in
+  all|other-models|durable-model|durable-invariants|durable-properties) ;;
+  *) echo "Unknown verification group: $group" >&2; exit 1 ;;
+esac
+
+check() {
+  local module="$1" constants="$2" liveness="${3:-$2}"
+  if [ "$module" = DurableMessages ]; then
+    case "$group" in
+      other-models) return 0 ;;
+      durable-model) check_model "$module"; return 0 ;;
+      all) check_model "$module" ;;
+    esac
+  else
+    if [[ "$group" != all && "$group" != other-models ]]; then return 0; fi
+    check_model "$module"
+  fi
   while read -r broken rule kind; do
+    if [[ "$group" = durable-invariants && "$kind" = PROPERTY ]]; then continue; fi
+    if [[ "$group" = durable-properties && "$kind" = INVARIANT ]]; then continue; fi
+    echo "  checking $rule with $broken"
     printf 'SPECIFICATION Spec\nCONSTANTS\n%s\n  Broken = "%s"\nCHECK_DEADLOCK FALSE\n%s %s\n' \
       "$([ "$kind" = PROPERTY ] && echo "$liveness" || echo "$constants")" "$broken" "$kind" "$rule" \
       >"$work/$module-$broken-$rule.cfg"
