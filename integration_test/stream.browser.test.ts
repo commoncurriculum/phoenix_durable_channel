@@ -138,13 +138,19 @@ test("an app reads a store the client has no reader for with its own, and withou
   expect((await joinedReader(unread)).type).toBe("elsewhere")
   await waitFor(() => logs.includes('no reader for the store "elsewhere"'))
 
-  const reply = answer(unread.push("action", { body: "unread" }, { durable: true }))
+  const push = unread.push("action", { body: "unread" }, { durable: true })
+  let answered = false
+  const reply = answer(push).then((result) => {
+    answered = true
+    return result
+  })
   await expect.poll(() => answer(unread.push("ledger"))).toMatchObject({
     status: "ok",
     response: { received: 1 },
   })
   expect(unread.state).toBe("joined")
   expect(unread.log?.status.pending).toBe(1)
+  expect(answered).toBe(false)
   expect((await answer(unread.leave())).status).toBe("ok")
   expect(await reply).toEqual({ status: "timeout", response: undefined })
   expect(unread.log?.status.pending).toBe(0)
