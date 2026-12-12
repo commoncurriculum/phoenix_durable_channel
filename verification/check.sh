@@ -91,6 +91,7 @@ noCountRecord AnsweredAsHandled INVARIANT
 noResend CatchesUp PROPERTY
 renumberHandled HandledOnceUnlessCrashed INVARIANT
 keepAnswered AnsweredOnce INVARIANT
+earlyTimeout TimeoutOnlyWhenClosed INVARIANT
 loseAtSync LostOnlyWhenForgotten INVARIANT
 noLoseUnread CatchesUp PROPERTY
 staleLast LostOnlyWhenForgotten INVARIANT
