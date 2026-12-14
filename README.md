@@ -292,6 +292,13 @@ channel
 channel.on("new_msg", ({ body }) => {})
 ```
 
+Every push, join and leave also has `.effect`, an Effect TS `Effect<Ok, Error | Cause.TimeoutException>` of the same answer: it succeeds with `"ok"`'s result, fails with `"error"`'s error, and fails with a `TimeoutException` on `"timeout"`. Running it after the answer came gives that answer again; it does not send the push again. Interrupting it stops waiting and leaves the push as it is.
+
+```ts
+const sent = channel.push("new_msg", { body }).effect
+//    ^? Effect<{ id: string }, { reason: string } | Cause.TimeoutException>
+```
+
 New channel options, the third argument of `socket.channel`: `after` (the number of the last server message the app already has, a whole number of 0 or more, or `socket.channel` throws; without it the channel receives what is appended after its first join) and `readers` (below).
 
 ## Tracing
