@@ -7,20 +7,15 @@ type ResponseFor<Ok, Failure> = {
   timeout: undefined
 }
 
-type Waiter = (status: ReplyStatus, response: unknown) => void
+type Listener = (status: ReplyStatus, response: unknown) => void
 
 export class Reply<Ok = unknown, Failure = unknown> {
   private last: { status: ReplyStatus; response: unknown } | null = null
-  private readonly hooks: { [S in ReplyStatus]: Array<(response: unknown) => void> } = {
-    ok: [],
-    error: [],
-    timeout: [],
-  }
-  private readonly waiters = new Set<Waiter>()
+  private readonly listeners = new Set<Listener>()
 
   get effect(): Effect.Effect<Ok, Failure | Cause.TimeoutException> {
     return Effect.async<Ok, Failure | Cause.TimeoutException>((resume) => {
-      const settle: Waiter = (status, response) =>
+      const settle: Listener = (status, response) =>
         resume(
           status === "ok"
             ? Effect.succeed(response as Ok)
@@ -29,12 +24,12 @@ export class Reply<Ok = unknown, Failure = unknown> {
               : Effect.fail(new Cause.TimeoutException()),
         )
       if (this.last !== null) return settle(this.last.status, this.last.response)
-      const waiter: Waiter = (status, response) => {
-        this.waiters.delete(waiter)
+      const once: Listener = (status, response) => {
+        this.listeners.delete(once)
         settle(status, response)
       }
-      this.waiters.add(waiter)
-      return Effect.sync(() => this.waiters.delete(waiter))
+      this.listeners.add(once)
+      return Effect.sync(() => this.listeners.delete(once))
     })
   }
 
@@ -42,14 +37,16 @@ export class Reply<Ok = unknown, Failure = unknown> {
     status: S,
     callback: (response: ResponseFor<Ok, Failure>[S]) => void,
   ): this {
-    this.hooks[status].push(callback as (response: unknown) => void)
-    if (this.last?.status === status) callback(this.last.response as ResponseFor<Ok, Failure>[S])
+    const listener: Listener = (answered, response) => {
+      if (answered === status) callback(response as ResponseFor<Ok, Failure>[S])
+    }
+    this.listeners.add(listener)
+    if (this.last !== null) listener(this.last.status, this.last.response)
     return this
   }
 
   answer(status: ReplyStatus, response: unknown): void {
-    this.last = { status, response }
-    for (const waiter of this.waiters) waiter(status, response)
-    for (const hook of this.hooks[status]) hook(status === "timeout" ? undefined : response)
+    this.last = { status, response: status === "timeout" ? undefined : response }
+    for (const listener of this.listeners) listener(status, this.last.response)
   }
 }
