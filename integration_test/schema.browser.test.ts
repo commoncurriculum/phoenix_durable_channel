@@ -119,6 +119,25 @@ test("an error answer is the event's error", async () => {
   expect(refused).toEqual({ reason: "no" })
 })
 
+test("a receive added while the answer is delivered fires once", async () => {
+  const socket = openSocket<Routes>()
+  socket.connect()
+  const channel = socket.channel(`room:schema-nested:${name()}`, { hello: "world" })
+  channel.join()
+  const calls: Array<string> = []
+  const push = channel.push("echo", { word: "tide" })
+  await new Promise<void>((resolve) =>
+    push.receive("ok", () => {
+      push.receive("ok", ({ word }) => {
+        calls.push(word)
+        resolve()
+      })
+    }),
+  )
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(calls).toEqual(["tide"])
+})
+
 test("a reply's effect succeeds with the answer, fails with the error or a TimeoutException, and replays a settled answer", async () => {
   const socket = openSocket<Routes>()
   socket.connect()

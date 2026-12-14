@@ -47,6 +47,6 @@ export class Reply<Ok = unknown, Failure = unknown> {
 
   answer(status: ReplyStatus, response: unknown): void {
     this.last = { status, response: status === "timeout" ? undefined : response }
-    for (const listener of this.listeners) listener(status, this.last.response)
+    for (const listener of [...this.listeners]) listener(status, this.last.response)
   }
 }
