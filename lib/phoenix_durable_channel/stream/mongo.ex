@@ -43,10 +43,18 @@ if Code.ensure_loaded?(Mongo) do
     def max_payload_bytes, do: @largest_document - @envelope
 
     @impl PhoenixDurableChannel.Stream
-    def fence(socket) do
-      case claim(socket.topic, tail(socket.topic), %{fence: socket.assigns.phx_fence}) do
-        {:ok, _number} -> :ok
-        :taken -> fence(socket)
+    def fence(socket), do: fence(socket, tail(socket.topic))
+
+    defp fence(socket, {_number, _kind, seen} = tail) do
+      case claim(socket.topic, tail, %{fence: socket.assigns.phx_fence}) do
+        {:ok, _number} ->
+          :ok
+
+        :taken ->
+          case tail(socket.topic) do
+            {_number, _kind, ^seen} = again -> fence(socket, again)
+            _another_join_fenced -> :ok
+          end
       end
     end
 

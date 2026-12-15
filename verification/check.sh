@@ -174,6 +174,7 @@ check MongoFence "  Joins = 3
 noFenceCheck NothingAfterALaterFence INVARIANT
 noCarry RefusedOnlyByALaterJoin INVARIANT
 fenceFillsAny RefusedOnlyByALaterJoin INVARIANT
+retryAfterAnotherFence RefusedOnlyByALaterJoin INVARIANT
 fillAnyFence NothingAfterALaterFence INVARIANT
 alwaysInsertFence ClientsSeeNoGap INVARIANT
 EOF

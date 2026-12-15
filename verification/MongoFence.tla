@@ -40,13 +40,20 @@ Init ==
     /\ pc = [j \in Writers |-> "idle"]
     /\ tail = [j \in Writers |-> NoTail]
 
-Replaced(k) == \E m \in Procs : m > k /\ jpc[m] # "start"
-
 JoinReadsTail(k) ==
-    /\ \/ jpc[k] = "start" /\ IF k = 1 THEN TRUE ELSE jpc[k - 1] # "start"
-       \/ jpc[k] = "waiting" /\ ~Replaced(k)
+    /\ jpc[k] = "start"
+    /\ IF k = 1 THEN TRUE ELSE jpc[k - 1] # "start"
     /\ jtail' = [jtail EXCEPT ![k] = Tail]
     /\ jpc' = [jpc EXCEPT ![k] = "writing"]
+    /\ UNCHANGED <<doc, joined, fenceAt, pc, tail>>
+
+JoinRereadsTail(k) ==
+    /\ jpc[k] = "waiting"
+    /\ IF Tail.fence = jtail[k].fence \/ Broken = "retryAfterAnotherFence"
+       THEN /\ jtail' = [jtail EXCEPT ![k] = Tail]
+            /\ jpc' = [jpc EXCEPT ![k] = "writing"]
+       ELSE /\ jpc' = [jpc EXCEPT ![k] = "superseded"]
+            /\ UNCHANGED jtail
     /\ UNCHANGED <<doc, joined, fenceAt, pc, tail>>
 
 JoinWrites(k) ==
@@ -96,7 +103,7 @@ Writes(j) ==
     /\ UNCHANGED <<joined, fenceAt, jpc, jtail, tail>>
 
 Next ==
-    \/ \E k \in Procs : JoinReadsTail(k) \/ JoinWrites(k)
+    \/ \E k \in Procs : JoinReadsTail(k) \/ JoinRereadsTail(k) \/ JoinWrites(k)
     \/ \E j \in Writers : ReadsTail(j) \/ Writes(j)
 
 Spec == Init /\ [][Next]_vars
