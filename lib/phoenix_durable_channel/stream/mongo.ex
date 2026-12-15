@@ -52,8 +52,11 @@ if Code.ensure_loaded?(Mongo) do
 
         :taken ->
           case tail(socket.topic) do
-            {_number, _kind, ^seen} = again -> fence(socket, again)
-            _another_join_fenced -> :ok
+            {_number, _kind, ^seen} = again ->
+              fence(socket, again)
+
+            _another_join_fenced ->
+              raise "Mongo refused the fence of #{socket.topic}: another join fenced it first"
           end
       end
     end
