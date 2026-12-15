@@ -51,12 +51,14 @@ export const outboxMachine = setup({
   id: "outbox",
   context: { held: [], taken: 0, tries: 0 },
   initial: "away",
-  on: { STOP: ".stopped" },
+  on: {
+    STOP: ".stopped",
+    CANCEL: { actions: { type: "drop", params: ({ event }) => event.id } },
+  },
   states: {
     away: {
       on: {
         ENQUEUE: { actions: { type: "append", params: ({ event }) => event.id } },
-        CANCEL: { actions: { type: "drop", params: ({ event }) => event.id } },
         JOINED: { target: "joined", actions: assign({ taken: 0 }) },
       },
     },
@@ -69,14 +71,11 @@ export const outboxMachine = setup({
           on: {
             ENQUEUE: { actions: { type: "sendOne", params: ({ event }) => event.id } },
             TAKEN: {
-              actions: enqueueActions(({ context, event, enqueue }) => {
-                enqueue.assign({
-                  held: context.held.filter((id) => id !== event.id),
-                  taken: context.taken + 1,
-                  tries: 0,
-                })
-                enqueue.emit({ type: "taken", id: event.id })
-              }),
+              actions: [
+                { type: "drop", params: ({ event }) => event.id },
+                assign(({ context }) => ({ taken: context.taken + 1, tries: 0 })),
+                emit(({ event }) => ({ type: "taken" as const, id: event.id })),
+              ],
             },
             NOT_TAKEN: { target: "backingOff", actions: "rebuffer" },
           },
@@ -89,7 +88,6 @@ export const outboxMachine = setup({
           },
           on: {
             ENQUEUE: { actions: { type: "append", params: ({ event }) => event.id } },
-            CANCEL: { actions: { type: "drop", params: ({ event }) => event.id } },
           },
         },
       },
