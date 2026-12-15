@@ -1,5 +1,5 @@
 import { effect } from "@supergrain/kernel"
-import { describe, expect, test } from "vitest"
+import { describe, expect, onTestFinished, test } from "vitest"
 import { LongPoll } from "../assets/js/phoenix_durable_channel/longpoll"
 import { Serializer } from "../assets/js/phoenix_durable_channel/serializer"
 import {
@@ -569,6 +569,174 @@ test("a not_taken push backs off the channel once under jitter and resends all h
     { body: "fourth", number: 4 },
     { body: "fifth", number: 5 },
     { body: "sixth", number: 6 },
+  ])
+})
+
+test("a held push cancelled by a callback while the rejoin sends an earlier one is dropped, and the rest are numbered in order", async () => {
+  const sent: Array<{ body: string; number: number | undefined }> = []
+  const socket = openSocket("/socket", {
+    reconnectAfterMs: () => 300,
+    rejoinAfterMs: () => 10,
+    encode: (message, callback) => {
+      if (message.event === "action")
+        sent.push({ body: (message.payload as { body: string }).body, number: message.number })
+      Serializer.encode(message, callback)
+    },
+  })
+  socket.connect()
+  const channel = socket.channel(durableTopic("cancel_in_flush"), {})
+  await join(channel)
+  channel.push("kill_transport", {})
+  await waitFor(() => channel.state !== "joined")
+
+  const first = channel.push("action", { body: "first" })
+  const dropped = channel.push("action", { body: "dropped" })
+  const last = channel.push("action", { body: "last" })
+  const stop = effect(() => {
+    if (first.status.state === "sent") dropped.cancel()
+  })
+  expect(await Promise.all([answer(first), answer(last)])).toEqual([
+    { status: "ok", response: { body: "first" } },
+    { status: "ok", response: { body: "last" } },
+  ])
+  stop()
+  expect(dropped.status.state).toBe("cancelled")
+  expect(await answer(channel.push("action", { body: "after" }))).toEqual({
+    status: "ok",
+    response: { body: "after" },
+  })
+  expect(sent).toEqual([
+    { body: "first", number: 1 },
+    { body: "last", number: 2 },
+    { body: "after", number: 3 },
+  ])
+})
+
+test("a push whose encode throws during the rejoin does not stall the ones after it, and all are taken in order", async () => {
+  const sent: Array<{ body: string; number: number | undefined }> = []
+  let thrown = false
+  const socket = openSocket("/socket", {
+    reconnectAfterMs: () => 300,
+    rejoinAfterMs: () => 10,
+    encode: (message, callback) => {
+      if (message.event === "action") {
+        const { body } = message.payload as { body: string }
+        if (body === "throws" && !thrown) {
+          thrown = true
+          throw new Error("encode failed once")
+        }
+        sent.push({ body, number: message.number })
+      }
+      Serializer.encode(message, callback)
+    },
+  })
+  const reported: Array<string> = []
+  const report = (event: ErrorEvent) => {
+    reported.push(event.message)
+    event.preventDefault()
+  }
+  window.addEventListener("error", report)
+  onTestFinished(() => window.removeEventListener("error", report))
+  socket.connect()
+  const channel = socket.channel(durableTopic("throw_in_flush"), {})
+  await join(channel)
+  channel.push("kill_transport", {})
+  await waitFor(() => channel.state !== "joined")
+
+  const pushes = ["first", "throws", "last"].map((body) => channel.push("action", { body }))
+  expect(await Promise.all(pushes.map(answer))).toEqual(
+    ["first", "throws", "last"].map((body) => ({ status: "ok", response: { body } })),
+  )
+  await waitFor(() => reported.length > 0)
+  expect(reported).toEqual(["Uncaught Error: encode failed once"])
+  expect(sent).toEqual([
+    { body: "first", number: 1 },
+    { body: "last", number: 3 },
+    { body: "throws", number: 2 },
+    { body: "last", number: 3 },
+  ])
+})
+
+test("a callback that pushes a replacement and then cancels a held push during the rejoin sends the replacement in its place", async () => {
+  const sent: Array<{ body: string; number: number | undefined }> = []
+  const socket = openSocket("/socket", {
+    reconnectAfterMs: () => 300,
+    rejoinAfterMs: () => 10,
+    encode: (message, callback) => {
+      if (message.event === "action")
+        sent.push({ body: (message.payload as { body: string }).body, number: message.number })
+      Serializer.encode(message, callback)
+    },
+  })
+  socket.connect()
+  const channel = socket.channel(durableTopic("replace_in_flush"), {})
+  await join(channel)
+  channel.push("kill_transport", {})
+  await waitFor(() => channel.state !== "joined")
+
+  const first = channel.push("action", { body: "first" })
+  const dropped = channel.push("action", { body: "dropped" })
+  const last = channel.push("action", { body: "last" })
+  let replacement: ReturnType<typeof channel.push> | null = null
+  const stop = effect(() => {
+    if (first.status.state !== "sent" || replacement !== null) return
+    replacement = channel.push("action", { body: "replacement" })
+    dropped.cancel()
+  })
+  await waitFor(() => replacement !== null)
+  expect(await Promise.all([answer(first), answer(last), answer(replacement!)])).toEqual([
+    { status: "ok", response: { body: "first" } },
+    { status: "ok", response: { body: "last" } },
+    { status: "ok", response: { body: "replacement" } },
+  ])
+  stop()
+  expect(dropped.status.state).toBe("cancelled")
+  expect(sent).toEqual([
+    { body: "first", number: 1 },
+    { body: "last", number: 2 },
+    { body: "replacement", number: 3 },
+  ])
+})
+
+test("pushes made by a callback during the rejoin flush, one of them cancelled, are numbered after the held ones without a gap", async () => {
+  const sent: Array<{ body: string; number: number | undefined }> = []
+  const socket = openSocket("/socket", {
+    reconnectAfterMs: () => 300,
+    rejoinAfterMs: () => 10,
+    encode: (message, callback) => {
+      if (message.event === "action")
+        sent.push({ body: (message.payload as { body: string }).body, number: message.number })
+      Serializer.encode(message, callback)
+    },
+  })
+  socket.connect()
+  const channel = socket.channel(durableTopic("push_cancel_in_flush"), {})
+  await join(channel)
+  channel.push("kill_transport", {})
+  await waitFor(() => channel.state !== "joined")
+
+  const first = channel.push("action", { body: "first" })
+  let kept: ReturnType<typeof channel.push> | null = null
+  const stop = effect(() => {
+    if (first.status.state !== "sent" || kept !== null) return
+    const cancelled = channel.push("action", { body: "cancelled" })
+    kept = channel.push("action", { body: "kept" })
+    cancelled.cancel()
+  })
+  await waitFor(() => kept !== null)
+  expect(await Promise.all([answer(first), answer(kept!)])).toEqual([
+    { status: "ok", response: { body: "first" } },
+    { status: "ok", response: { body: "kept" } },
+  ])
+  stop()
+  expect(await answer(channel.push("action", { body: "after" }))).toEqual({
+    status: "ok",
+    response: { body: "after" },
+  })
+  expect(sent).toEqual([
+    { body: "first", number: 1 },
+    { body: "kept", number: 2 },
+    { body: "after", number: 3 },
   ])
 })
 

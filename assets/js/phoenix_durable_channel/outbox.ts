@@ -22,7 +22,11 @@ export class Outbox {
       (event) => {
         switch (event.type) {
           case "send":
-            return this.send(this.pushes.get(event.id)!, event.number)
+            try {
+              return this.send(this.pushes.get(event.id)!, event.number)
+            } finally {
+              this.actor.send({ type: "SENT" })
+            }
           case "taken":
             this.pushes.delete(event.id)
             return

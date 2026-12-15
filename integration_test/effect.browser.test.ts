@@ -356,3 +356,23 @@ test("interrupting a durable push already sent stops the wait, and the server st
     ),
   )
 })
+
+test("a join racing its channel being left fails with ChannelClosed", async () => {
+  const error = await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const socket = yield* Socket.connect<Routes>(url, fast)
+        const opened = yield* Channel.open(socket, room("effect-race-leave"), {})
+        return yield* Effect.flip(
+          Effect.timeoutFail(
+            Effect.all([Channel.join(opened), Effect.sync(() => opened.leave())], {
+              concurrency: "unbounded",
+            }),
+            { duration: 1000, onTimeout: () => "hung" as const },
+          ),
+        )
+      }),
+    ),
+  )
+  expect(error).toBeInstanceOf(ChannelClosed)
+})
