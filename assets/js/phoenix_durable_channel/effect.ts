@@ -78,31 +78,33 @@ export class Socket<R extends SocketSchema = SocketSchema> {
     topic: T,
     ...args: JoinArgs<ChannelFor<R, T>>
   ): Effect.Effect<Channel<ChannelFor<R, T>>, JoinFailure<ChannelFor<R, T>>, Scope.Scope> {
-    return Effect.acquireRelease(
-      Effect.sync(() => {
-        const channel = this.socket.channel(topic, ...args)
-        const answer = Deferred.unsafeMake<
-          Channel<ChannelFor<R, T>>,
-          JoinFailure<ChannelFor<R, T>>
-        >(FiberId.none)
-        const settle = (
-          exit: Exit.Exit<Channel<ChannelFor<R, T>>, JoinFailure<ChannelFor<R, T>>>,
-        ) => {
-          channel.off(CHANNEL_EVENTS.close, closing)
-          Deferred.unsafeDone(answer, exit)
-        }
-        const closing = channel.onClose(() => settle(Exit.fail(new ChannelClosed({ topic }))))
-        channel
-          .join()
-          .receive("ok", () => settle(Exit.succeed(new Channel(channel))))
-          .receive("error", (error) => settle(Exit.fail(new JoinError({ topic, error }))))
-          .receive("timeout", () => settle(Exit.fail(new JoinTimeout({ topic }))))
-        return { channel, answer }
-      }),
-      ({ channel }) => leave(channel),
-    ).pipe(
-      Effect.flatMap(({ channel, answer }) =>
-        Deferred.await(answer).pipe(Effect.onError(() => leave(channel))),
+    const opened = Effect.sync(() => {
+      const channel = this.socket.channel(topic, ...args)
+      const answer = Deferred.unsafeMake<Channel<ChannelFor<R, T>>, JoinFailure<ChannelFor<R, T>>>(
+        FiberId.none,
+      )
+      const settle = (
+        exit: Exit.Exit<Channel<ChannelFor<R, T>>, JoinFailure<ChannelFor<R, T>>>,
+      ) => {
+        channel.off(CHANNEL_EVENTS.close, closing)
+        Deferred.unsafeDone(answer, exit)
+      }
+      const closing = channel.onClose(() => settle(Exit.fail(new ChannelClosed({ topic }))))
+      channel
+        .join()
+        .receive("ok", () => settle(Exit.succeed(new Channel(channel))))
+        .receive("error", (error) => settle(Exit.fail(new JoinError({ topic, error }))))
+        .receive("timeout", () => settle(Exit.fail(new JoinTimeout({ topic }))))
+      return { channel, answer }
+    })
+    return Effect.uninterruptibleMask((restore) =>
+      opened.pipe(
+        Effect.flatMap(({ channel, answer }) =>
+          restore(Deferred.await(answer)).pipe(
+            Effect.onError(() => leave(channel)),
+            Effect.tap(() => Effect.addFinalizer(() => leave(channel))),
+          ),
+        ),
       ),
     )
   }
