@@ -208,7 +208,7 @@ defmodule TestServer.RoomChannel do
 
       {true, "sleep"} ->
         Process.sleep(300)
-        {:ok, %{}, socket}
+        {:ok, %{joins: TestServer.Joins.increment(topic), params: params}, socket}
 
       {false, _fail} ->
         {:ok, %{joins: TestServer.Joins.increment(topic), params: params}, socket}
