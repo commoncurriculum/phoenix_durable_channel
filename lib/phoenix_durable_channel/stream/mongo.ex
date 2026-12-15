@@ -43,35 +43,96 @@ if Code.ensure_loaded?(Mongo) do
     def max_payload_bytes, do: @largest_document - @envelope
 
     @impl PhoenixDurableChannel.Stream
+    def fence(socket), do: fence(socket, tail(socket.topic))
+
+    defp fence(socket, {_number, _kind, seen} = tail) do
+      case claim(socket.topic, tail, %{fence: socket.assigns.phx_fence}) do
+        {:ok, _number} ->
+          :ok
+
+        :taken ->
+          case tail(socket.topic) do
+            {_number, _kind, ^seen} = again ->
+              fence(socket, again)
+
+            _another_join_fenced ->
+              raise "Mongo refused the fence of #{socket.topic}: another join fenced it first"
+          end
+      end
+    end
+
+    @impl PhoenixDurableChannel.Stream
     def append(socket, event, payload) do
-      number = last(socket.topic) + 1
+      {_number, _kind, latest} = tail = tail(socket.topic)
+      held!(socket, latest)
+      message = %{event: event, payload: Jason.encode!(payload), fence: latest}
 
-      document = %{
-        topic: socket.topic,
-        number: number,
-        event: event,
-        payload: Jason.encode!(payload)
-      }
+      case claim(socket.topic, tail, message) do
+        {:ok, number} -> number
+        :taken -> append(socket, event, payload)
+      end
+    end
 
-      case Mongo.insert_one(topology(), collection(), document) do
-        {:ok, _result} ->
-          number
+    defp claim(topic, {number, :fence, latest}, fields), do: fill(topic, number, latest, fields)
+    defp claim(topic, {number, :message, _latest}, fields), do: insert(topic, number + 1, fields)
 
-        {:error, %Mongo.WriteError{write_errors: [%{"code" => 11_000}]}} ->
-          append(socket, event, payload)
+    defp held!(%{assigns: %{phx_fence: fence}} = socket, latest) when fence != latest,
+      do: raise("Mongo refused an append to #{socket.topic}: a later join replaced this channel")
 
-        {:error, %Mongo.Error{code: 11_000}} ->
-          append(socket, event, payload)
+    defp held!(_socket, _latest), do: :ok
+
+    defp fill(topic, number, latest, fields) do
+      filter = %{topic: topic, number: number, fence: latest, event: %{"$exists" => false}}
+
+      case Mongo.update_one(topology(), collection(), filter, %{"$set" => fields}) do
+        {:ok, %Mongo.UpdateResult{matched_count: 1}} ->
+          {:ok, number}
+
+        {:ok, %Mongo.UpdateResult{matched_count: 0}} ->
+          :taken
 
         {:error, error} ->
-          raise "Mongo refused an append to #{socket.topic}: #{Exception.message(error)}"
+          raise "Mongo refused a write to #{topic}: #{Exception.message(error)}"
+      end
+    end
+
+    defp tail(topic) do
+      case Mongo.find_one(topology(), collection(), %{topic: topic},
+             sort: [number: -1],
+             projection: %{number: 1, event: 1, fence: 1}
+           ) do
+        %{"number" => number, "event" => _event} = tail -> {number, :message, tail["fence"]}
+        %{"number" => number, "fence" => latest} -> {number, :fence, latest}
+        nil -> {0, :message, nil}
+      end
+    end
+
+    defp insert(topic, number, fields) do
+      case Mongo.insert_one(
+             topology(),
+             collection(),
+             Map.merge(fields, %{topic: topic, number: number})
+           ) do
+        {:ok, _result} ->
+          {:ok, number}
+
+        {:error, %Mongo.WriteError{write_errors: [%{"code" => 11_000}]}} ->
+          :taken
+
+        {:error, %Mongo.Error{code: 11_000}} ->
+          :taken
+
+        {:error, error} ->
+          raise "Mongo refused a write to #{topic}: #{Exception.message(error)}"
       end
     end
 
     @impl PhoenixDurableChannel.Stream
     def read(topic, number, limit) do
       topology()
-      |> Mongo.find(collection(), %{topic: topic, number: %{"$gt" => number}},
+      |> Mongo.find(
+        collection(),
+        %{topic: topic, number: %{"$gt" => number}, event: %{"$exists" => true}},
         sort: [number: 1],
         limit: limit
       )
@@ -87,17 +148,10 @@ if Code.ensure_loaded?(Mongo) do
     def delivery, do: :channel
 
     @impl PhoenixDurableChannel.Stream
-    def reader(socket), do: %{type: "phoenix", last: last(socket.topic), epoch: @epoch}
+    def reader(socket), do: %{type: "phoenix", last: last(tail(socket.topic)), epoch: @epoch}
 
-    defp last(topic) do
-      case Mongo.find_one(topology(), collection(), %{topic: topic},
-             sort: [number: -1],
-             projection: %{number: 1}
-           ) do
-        %{"number" => number} -> number
-        nil -> 0
-      end
-    end
+    defp last({number, :fence, _latest}), do: number - 1
+    defp last({number, :message, _latest}), do: number
 
     defp topology do
       case connection() do

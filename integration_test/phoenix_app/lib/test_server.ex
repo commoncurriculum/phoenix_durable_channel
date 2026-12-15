@@ -498,6 +498,17 @@ defmodule TestServer.DurableChannel do
   def handle_in("fence", _payload, socket),
     do: {:reply, {:ok, %{fence: socket.assigns.phx_fence}}, socket}
 
+  def handle_in("append_fenced", %{"fence" => fence}, %{assigns: %{stream: "mongo"}} = socket) do
+    fenced = %{socket | assigns: Map.put(socket.assigns, :phx_fence, fence)}
+
+    try do
+      number = PhoenixDurableChannel.Stream.Mongo.append(fenced, "update", %{body: "late"})
+      {:reply, {:ok, %{appended: number}}, socket}
+    rescue
+      error in RuntimeError -> {:reply, {:ok, %{refused: error.message}}, socket}
+    end
+  end
+
   def handle_in("append_fenced", %{"fence" => fence}, socket) do
     record = %S2.V1.AppendRecord{
       body: Jason.encode!(%{event: "update", payload: %{body: "late"}})

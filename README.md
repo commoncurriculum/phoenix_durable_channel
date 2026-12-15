@@ -124,7 +124,7 @@ children = [
 ]
 ```
 
-Any other key in that config, such as `pool_size`, goes to `Mongo.start_link/1`. The store keeps each payload as JSON text, so the bytes it keeps are the bytes `max_payload_bytes/0` counts; a BSON document of the same payload can be several times larger. Its index is unique on `{topic, number}`: two nodes appending at once take the same next number, and the index refuses the second, which takes the one after.
+Any other key in that config, such as `pool_size`, goes to `Mongo.start_link/1`. The store keeps each payload as JSON text, so the bytes it keeps are the bytes `max_payload_bytes/0` counts; a BSON document of the same payload can be several times larger. Its index is unique on `{topic, number}`: two nodes appending at once take the same next number, and the index refuses the second, which takes the one after. Each durable join writes a fence document with a token new to the join at the next number, or puts its token on the fence already at the tail. The next append fills that fence's number with its message, so a client never sees a number a fence took. Every message carries the token of the latest fence, so the tail read an append already makes to take the next number also says which join holds the topic, and the fence costs no extra read per append. A durable join's process is refused when the tail's token isn't its own join's; a plain channel's `push_durable/3` has no join token, skips the check, as on S2, and carries the tail's token on. A process the join replaced that passed that check just before the fence either loses its number to the fence on the unique index or finds the tail fence's token changed, reads the tail again and is refused, so it can append no more. A join whose fence loses to another join's fails, and its client joins again.
 
 If your app already reaches MongoDB through an Ecto repo on `Mongo.Ecto` (`mongodb_ecto`), give the repo in place of `url`, and start the repo before the store. The store then uses the repo's MongoDB connection pool, though not the repo's default options or its Ecto telemetry:
 
@@ -372,13 +372,13 @@ One behaviour, `PhoenixDurableChannel.Stream`:
 - `max_payload_bytes/0` is the largest payload it always takes.
 - `append/3` numbers and keeps a message and returns its number.
 - `read/3` returns a topic's messages after a number, oldest first, as `{number, event, payload}`, with string keys from every store. It takes a topic, not a socket, so a process with no channel can read any topic. It returns the limit of them, or fewer only where the stream ends, passing the store's own records such as S2's fences, and none for a topic nothing wrote to. Durable Streams offsets can't be found by number, so its `read/3` reads the stream from the start.
-- `fence/1`, optional, runs on each durable join, before any append of that join's process. S2's appends a fence so a process the join replaced can append no more.
+- `fence/1`, optional, runs on each durable join, before any append of that join's process. S2's and Mongo's write a fence so a process the join replaced can append no more.
 - `reader/1` is how the client reads them, pushed after the join as `phx_reader`, so the client needs no configuration of its own.
 - `read_token/1`, optional, makes the token a store read with, which the channel puts in the reader only when the client needs one.
 
 | Store            | Where                                                                                               | `phx_reader`                                          |
 | ---------------- | --------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
-| `Mongo`          | documents in one collection, unique on `{topic, number}`                                            | `{type: "phoenix", last, epoch}`                      |
+| `Mongo`          | documents in one collection, unique on `{topic, number}`, and each join's fence                     | `{type: "phoenix", last, epoch}`                      |
 | `S2`             | an S2 stream per topic                                                                              | `{type: "s2", endpoint, basin, stream, token, last}`  |
 | `DurableStreams` | a Durable Streams stream per topic                                                                  | `{type: "durable-streams", url, token, last, offset}` |
 | `Memory`         | the node's memory; each node's own numbering (an epoch), lost on restart                            | `{type: "phoenix", last, epoch}`                      |

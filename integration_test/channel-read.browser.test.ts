@@ -314,6 +314,26 @@ test("a phoenix.js client, which joins without phx_durable, gets a plain channel
   ])
 })
 
+test("on MongoDB a plain channel's durable pushes append past a durable join's fence, the durable channel still appends after them, and the durable client gets all with nothing skipped", async () => {
+  const logs: Array<string> = []
+  const socket = openSocket("/socket", { ...fast, logger: (_kind, message) => logs.push(message) })
+  socket.connect()
+  const name = durableTopic("plain-after-fence")
+  const channel = socket.channel(name, { stream: "mongo" })
+  const seen = updates(channel)
+  await join(channel)
+
+  const client = await phoenixJs(name, { stream: "mongo" })
+  expect(client.joined).toEqual({ status: "ok", response: {} })
+  expect(await client.push("publish", { body: "plain 1" })).toEqual({ status: "ok", response: {} })
+  expect(await client.push("publish", { body: "plain 2" })).toEqual({ status: "ok", response: {} })
+  client.close()
+  expect((await answer(channel.push("publish", { body: "durable" }))).status).toBe("ok")
+  await waitFor(() => seen.length === 3)
+  expect(seen).toEqual(["plain 1", "plain 2", "durable"])
+  expect(logs.filter((line) => line.includes("skipped"))).toEqual([])
+})
+
 test("a push in another epoch whose number is next in line ends the read, and what that epoch kept before it is delivered", async () => {
   const socket = openSocket("/socket", fast)
   socket.connect()
@@ -371,6 +391,54 @@ test("an S2 command record takes a number the reader passes on to the next messa
   await waitFor(() => seen.length === 1)
   expect(seen).toEqual(["after"])
   expect(await ledger(channel)).toEqual({ sent: 3 })
+})
+
+test("on MongoDB a join's fence takes no number a client sees, so rejoins with and without messages between skip nothing", async () => {
+  const logs: Array<string> = []
+  const socket = openSocket("/socket", { ...fast, logger: (_kind, message) => logs.push(message) })
+  socket.connect()
+  const channel = socket.channel(durableTopic("unseen-fence"), { stream: "mongo" })
+  const seen = updates(channel)
+  await join(channel)
+  const room = socket.channel(topic("unseen-fence"))
+  await join(room)
+  await answer(channel.push("publish", { body: "one" }))
+  await waitFor(() => seen.length === 1)
+  room.push("kill_transport")
+  await waitFor(() => channel.state !== "joined")
+  await waitFor(() => channel.state === "joined")
+  room.push("kill_transport")
+  await waitFor(() => channel.state !== "joined")
+  await waitFor(() => channel.state === "joined")
+  await answer(channel.push("publish", { body: "two" }))
+  await waitFor(() => seen.length === 2)
+  expect(seen).toEqual(["one", "two"])
+  expect(logs.filter((line) => line.includes("skipped"))).toEqual([])
+})
+
+test("on MongoDB an append by the process of a join a later join replaced is refused, and the channel goes on", async () => {
+  const socket = openSocket("/socket", fast)
+  socket.connect()
+  const channel = socket.channel(durableTopic("fenced"), { stream: "mongo" })
+  await join(channel)
+  const room = socket.channel(topic("fenced"))
+  await join(room)
+  const fence = ((await answer(channel.push("fence"))).response as { fence: string }).fence
+  expect((await answer(channel.push("append_fenced", { fence }))).response).toEqual({
+    appended: 1,
+  })
+
+  room.push("kill_transport")
+  await waitFor(() => channel.state !== "joined")
+  await waitFor(() => channel.state === "joined")
+  expect((await answer(channel.push("fence"))).response).not.toEqual({ fence })
+  expect((await answer(channel.push("append_fenced", { fence }))).response).toEqual({
+    refused: `Mongo refused an append to ${channel.topic}: a later join replaced this channel`,
+  })
+  expect(await answer(channel.push("action", { body: "after" }))).toEqual({
+    status: "ok",
+    response: { body: "after" },
+  })
 })
 
 test("on S2 an append carrying the fencing token of a join a later join replaced is refused, and the channel goes on", async () => {

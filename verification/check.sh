@@ -169,6 +169,16 @@ noStreamSeq NumberedInOrder INVARIANT
 givenBeforePost NumberedInOrder INVARIANT
 EOF
 
+check MongoFence "  Joins = 3
+  MaxNumber = 5" <<'EOF'
+noFenceCheck NothingAfterALaterFence INVARIANT
+noCarry RefusedOnlyByALaterJoin INVARIANT
+fenceFillsAny RefusedOnlyByALaterJoin INVARIANT
+retryAfterAnotherFence RefusedOnlyByALaterJoin INVARIANT
+fillAnyFence NothingAfterALaterFence INVARIANT
+alwaysInsertFence ClientsSeeNoGap INVARIANT
+EOF
+
 if $listing; then exit 0; fi
 if [ "$ran" -eq 0 ]; then
   echo "no check named ${only[*]}"
