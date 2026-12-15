@@ -19,6 +19,7 @@ export type OutboxEmitted =
 type OutboxContext = Data<{
   held: ReadonlyArray<number>
   sent: number
+  sending: boolean
   taken: number
   tries: number
 }>
@@ -34,8 +35,8 @@ export const outboxMachine = setup({
     append: assign(({ context }, id: number) => ({ held: [...context.held, id] })),
     sendNext: enqueueActions(({ context, enqueue }) => {
       const id = context.held[context.sent]
-      if (id === undefined) return
-      enqueue.assign({ sent: context.sent + 1 })
+      if (id === undefined) return enqueue.assign({ sending: false })
+      enqueue.assign({ sent: context.sent + 1, sending: true })
       enqueue.emit({ type: "send", id, number: context.taken + context.sent + 1 })
     }),
     drop: assign(({ context }, id: number) => {
@@ -52,7 +53,7 @@ export const outboxMachine = setup({
   },
 }).createMachine({
   id: "outbox",
-  context: { held: [], sent: 0, taken: 0, tries: 0 },
+  context: { held: [], sent: 0, sending: false, taken: 0, tries: 0 },
   initial: "away",
   on: {
     STOP: ".stopped",
@@ -72,7 +73,13 @@ export const outboxMachine = setup({
         ready: {
           entry: [assign({ sent: 0 }), "sendNext"],
           on: {
-            ENQUEUE: { actions: [{ type: "append", params: ({ event }) => event.id }, "sendNext"] },
+            ENQUEUE: [
+              {
+                guard: ({ context }) => context.sending,
+                actions: { type: "append", params: ({ event }) => event.id },
+              },
+              { actions: [{ type: "append", params: ({ event }) => event.id }, "sendNext"] },
+            ],
             SENT: { actions: "sendNext" },
             TAKEN: {
               actions: [

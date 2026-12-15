@@ -653,6 +653,48 @@ test("a callback that pushes a replacement and then cancels a held push during t
   ])
 })
 
+test("pushes made by a callback during the rejoin flush, one of them cancelled, are numbered after the held ones without a gap", async () => {
+  const sent: Array<{ body: string; number: number | undefined }> = []
+  const socket = openSocket("/socket", {
+    reconnectAfterMs: () => 300,
+    rejoinAfterMs: () => 10,
+    encode: (message, callback) => {
+      if (message.event === "action")
+        sent.push({ body: (message.payload as { body: string }).body, number: message.number })
+      Serializer.encode(message, callback)
+    },
+  })
+  socket.connect()
+  const channel = socket.channel(durableTopic("push_cancel_in_flush"), {})
+  await join(channel)
+  channel.push("kill_transport", {})
+  await waitFor(() => channel.state !== "joined")
+
+  const first = channel.push("action", { body: "first" })
+  let kept: ReturnType<typeof channel.push> | null = null
+  const stop = effect(() => {
+    if (first.status.state !== "sent" || kept !== null) return
+    const cancelled = channel.push("action", { body: "cancelled" })
+    kept = channel.push("action", { body: "kept" })
+    cancelled.cancel()
+  })
+  await waitFor(() => kept !== null)
+  expect(await Promise.all([answer(first), answer(kept!)])).toEqual([
+    { status: "ok", response: { body: "first" } },
+    { status: "ok", response: { body: "kept" } },
+  ])
+  stop()
+  expect(await answer(channel.push("action", { body: "after" }))).toEqual({
+    status: "ok",
+    response: { body: "after" },
+  })
+  expect(sent).toEqual([
+    { body: "first", number: 1 },
+    { body: "kept", number: 2 },
+    { body: "after", number: 3 },
+  ])
+})
+
 test("a ref-less phx_reply frame from the server is ignored without answering or dropping durable pushes", async () => {
   const socket = openSocket("/socket", fast)
   socket.connect()
