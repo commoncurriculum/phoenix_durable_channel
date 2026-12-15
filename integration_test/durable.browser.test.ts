@@ -572,6 +572,32 @@ test("a not_taken push backs off the channel once under jitter and resends all h
   ])
 })
 
+test("a held push cancelled by a callback while the rejoin sends an earlier one is dropped, and the rest are answered in order", async () => {
+  const socket = openSocket("/socket", { reconnectAfterMs: () => 300, rejoinAfterMs: () => 10 })
+  socket.connect()
+  const channel = socket.channel(durableTopic("cancel_in_flush"), {})
+  await join(channel)
+  channel.push("kill_transport", {})
+  await waitFor(() => channel.state !== "joined")
+
+  const first = channel.push("action", { body: "first" })
+  const dropped = channel.push("action", { body: "dropped" })
+  const last = channel.push("action", { body: "last" })
+  const stop = effect(() => {
+    if (first.status.state === "sent") dropped.cancel()
+  })
+  expect(await Promise.all([answer(first), answer(last)])).toEqual([
+    { status: "ok", response: { body: "first" } },
+    { status: "ok", response: { body: "last" } },
+  ])
+  stop()
+  expect(dropped.status.state).toBe("cancelled")
+  expect(await answer(channel.push("action", { body: "after" }))).toEqual({
+    status: "ok",
+    response: { body: "after" },
+  })
+})
+
 test("a ref-less phx_reply frame from the server is ignored without answering or dropping durable pushes", async () => {
   const socket = openSocket("/socket", fast)
   socket.connect()

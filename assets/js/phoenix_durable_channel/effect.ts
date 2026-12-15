@@ -89,29 +89,27 @@ export const Channel = {
     channel: PhoenixChannel<S>,
     timeout?: number,
   ): Effect.Effect<Joined<S>, JoinFailure<S>> =>
-    Effect.suspend(() => {
+    Effect.async((resume) => {
       const { topic } = channel
-      if (ended(channel)) return Effect.fail(new ChannelClosed({ topic }))
-      if (channel.status.state === "joined") return Effect.succeed(channel as Joined<S>)
-      const answered = Effect.async<Joined<S>, JoinFailure<S>>((resume) => {
-        const answering = channel.actor.on("answerJoin", ({ status, response }) => {
-          answering.unsubscribe()
-          if (status === "ok") resume(Effect.succeed(channel as Joined<S>))
-          else if (status === "error")
-            resume(Effect.fail(new JoinError({ topic, error: response as Failure<S["join"]> })))
-          else resume(Effect.fail(new JoinTimeout({ topic })))
-        })
-        if (channel.actor.getSnapshot().matches("unjoined")) channel.join(timeout)
-        return Effect.sync(() => answering.unsubscribe())
+      if (ended(channel)) return resume(Effect.fail(new ChannelClosed({ topic })))
+      if (channel.status.state === "joined") return resume(Effect.succeed(channel as Joined<S>))
+      const stop = () => {
+        answering.unsubscribe()
+        channel.off(CHANNEL_EVENTS.close, closing)
+      }
+      const answering = channel.actor.on("answerJoin", ({ status, response }) => {
+        stop()
+        if (status === "ok") resume(Effect.succeed(channel as Joined<S>))
+        else if (status === "error")
+          resume(Effect.fail(new JoinError({ topic, error: response as Failure<S["join"]> })))
+        else resume(Effect.fail(new JoinTimeout({ topic })))
       })
-      const closed = Effect.async<never, ChannelClosed>((resume) => {
-        const closing = channel.onClose(() => {
-          channel.off(CHANNEL_EVENTS.close, closing)
-          resume(Effect.fail(new ChannelClosed({ topic })))
-        })
-        return Effect.sync(() => channel.off(CHANNEL_EVENTS.close, closing))
+      const closing = channel.onClose(() => {
+        stop()
+        resume(Effect.fail(new ChannelClosed({ topic })))
       })
-      return Effect.raceFirst(answered, closed)
+      if (channel.actor.getSnapshot().matches("unjoined")) channel.join(timeout)
+      return Effect.sync(stop)
     }),
 
   push: <S extends ChannelSchema, E extends EventName<S>>(

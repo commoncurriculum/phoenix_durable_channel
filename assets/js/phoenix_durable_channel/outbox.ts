@@ -21,8 +21,11 @@ export class Outbox {
       ignore,
       (event) => {
         switch (event.type) {
-          case "send":
-            return this.send(this.pushes.get(event.id)!, event.number)
+          case "send": {
+            const push = this.pushes.get(event.id)
+            if (push) this.send(push, event.number)
+            return
+          }
           case "taken":
             this.pushes.delete(event.id)
             return
