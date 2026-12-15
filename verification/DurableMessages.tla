@@ -69,16 +69,9 @@ Range(s) == {s[i] : i \in DOMAIN s}
 
 ---------------------------------------------------------------------------
 
-PushFrame(h, t, i, w) == [k |-> "push", g |-> joinGen, id |-> h[i].id, num |-> t + i, w |-> w]
+Sendable == {i \in DOMAIN held : held[i].state = "buffered" /\ (Broken # "noResend" \/ held[i].fresh)}
 
-SendAll(h, t, w) ==
-    LET sending == {i \in DOMAIN h : Broken # "noResend" \/ h[i].fresh}
-        frames == [n \in 1..Cardinality(sending) |->
-                      LET i == CHOOSE j \in sending : Cardinality({x \in sending : x <= j}) = n
-                      IN PushFrame(h, t, i, w)]
-    IN /\ held' = [i \in DOMAIN h |-> IF i \in sending THEN [h[i] EXCEPT !.state = "sent", !.fresh = FALSE]
-                                       ELSE h[i]]
-       /\ toServer' = [toServer EXCEPT ![connection] = @ \o frames]
+InFlight == Cardinality({i \in DOMAIN held : held[i].state = "sent"})
 
 Rebuffered == [i \in DOMAIN held |-> [held[i] EXCEPT !.state = "buffered"]]
 
@@ -138,8 +131,7 @@ ClientReceives ==
                                 /\ backingOff' = FALSE
                                 /\ wave' = 0
                                 /\ taken' = t
-                                /\ SendAll(held, t, 0)
-                                /\ UNCHANGED answers
+                                /\ UNCHANGED <<held, answers, toServer>>
                         ELSE UNCHANGED <<channel, backingOff, wave, held, taken, answers, toServer>>
                     [] m.k = "joinRefused" ->
                         /\ IF channel = "joining"
@@ -186,10 +178,6 @@ AppPushes ==
        IN IF channel = "closed"
           THEN /\ answers' = Append(answers, [id |-> pushes + 1, status |-> "timeout"])
                /\ UNCHANGED <<held, toServer>>
-          ELSE IF open /\ channel = "joined" /\ ~backingOff
-          THEN /\ held' = [h EXCEPT ![Len(h)].state = "sent", ![Len(h)].fresh = FALSE]
-               /\ toServer' = [toServer EXCEPT ![connection] = Append(@, PushFrame(h, taken, Len(h), wave))]
-               /\ UNCHANGED answers
           ELSE /\ held' = h
                /\ UNCHANGED <<answers, toServer>>
     /\ UNCHANGED <<connection, open, gens, joinGen, channel, backingOff, wave, taken, toClient,
@@ -208,9 +196,20 @@ BackoffEnds ==
     /\ channel = "joined"
     /\ backingOff
     /\ backingOff' = FALSE
-    /\ SendAll(held, taken, wave)
-    /\ UNCHANGED <<connection, open, gens, joinGen, channel, wave, taken, answers, pushes, toClient,
-                   serverOpen, serverVars, historyVars>>
+    /\ UNCHANGED <<connection, open, gens, joinGen, channel, wave, held, taken, answers, pushes,
+                   toServer, toClient, serverOpen, serverVars, historyVars>>
+
+ClientSendsNext ==
+    /\ open
+    /\ channel = "joined"
+    /\ ~backingOff
+    /\ Sendable # {}
+    /\ LET i == CHOOSE j \in Sendable : \A k \in Sendable : j <= k
+       IN /\ held' = [held EXCEPT ![i].state = "sent", ![i].fresh = FALSE]
+          /\ toServer' = [toServer EXCEPT ![connection] = Append(@, [k |-> "push", g |-> joinGen, id |-> held[i].id,
+                                                                    num |-> taken + InFlight + 1, w |-> wave])]
+    /\ UNCHANGED <<connection, open, gens, joinGen, channel, backingOff, wave, taken, answers, pushes,
+                   toClient, serverOpen, serverVars, historyVars>>
 
 AppLeaves ==
     /\ channel \in {"new", "joining", "joined", "errored"}
@@ -436,7 +435,7 @@ ProcessCrashes(g) ==
 
 Progress ==
     \/ ClientOpensChannel \/ ClientConnects \/ ClientJoins \/ ClientReceives \/ LeaveTimesOut
-    \/ BackoffEnds
+    \/ BackoffEnds \/ ClientSendsNext
     \/ \E c \in Connections : ServerReceivesJoin(c) \/ ServerRoutes(c) \/ ServerNoticesClose(c)
     \/ \E g \in Joins : ServerTellsReplaced(g) \/ ServerRegisters(g) \/ ServerTakes(g)
 
@@ -449,7 +448,7 @@ Next == Progress \/ Faults \/ AppPushes \/ AppCancelsUnsent \/ AppLeaves \/ \E c
 Fairness ==
     /\ WF_vars(ClientOpensChannel) /\ WF_vars(ClientConnects) /\ WF_vars(ClientJoins)
     /\ WF_vars(ClientReceives) /\ WF_vars(LeaveTimesOut)
-    /\ WF_vars(BackoffEnds)
+    /\ WF_vars(BackoffEnds) /\ WF_vars(ClientSendsNext)
     /\ \A c \in Connections : WF_vars(ServerReceivesJoin(c)) /\ WF_vars(ServerRoutes(c))
                               /\ WF_vars(ServerNoticesClose(c))
     /\ \A g \in Joins : WF_vars(ServerTellsReplaced(g)) /\ WF_vars(ServerRegisters(g))
