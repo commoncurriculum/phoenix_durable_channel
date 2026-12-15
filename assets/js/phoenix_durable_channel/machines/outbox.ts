@@ -39,6 +39,9 @@ export const outboxMachine = setup({
       enqueue.assign({ held })
       enqueue.emit({ type: "send", id, number: context.taken + held.length })
     }),
+    drop: assign(({ context }, id: number) => ({
+      held: context.held.filter((held) => held !== id),
+    })),
     rebuffer: enqueueActions(({ context, enqueue }) => {
       enqueue.emit({ type: "rebuffer" })
       enqueue.assign({ tries: context.tries + 1 })
@@ -48,18 +51,12 @@ export const outboxMachine = setup({
   id: "outbox",
   context: { held: [], taken: 0, tries: 0 },
   initial: "away",
-  on: {
-    STOP: ".stopped",
-    CANCEL: {
-      actions: assign(({ context, event }) => ({
-        held: context.held.filter((id) => id !== event.id),
-      })),
-    },
-  },
+  on: { STOP: ".stopped" },
   states: {
     away: {
       on: {
         ENQUEUE: { actions: { type: "append", params: ({ event }) => event.id } },
+        CANCEL: { actions: { type: "drop", params: ({ event }) => event.id } },
         JOINED: { target: "joined", actions: assign({ taken: 0 }) },
       },
     },
@@ -92,6 +89,7 @@ export const outboxMachine = setup({
           },
           on: {
             ENQUEUE: { actions: { type: "append", params: ({ event }) => event.id } },
+            CANCEL: { actions: { type: "drop", params: ({ event }) => event.id } },
           },
         },
       },

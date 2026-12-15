@@ -102,7 +102,7 @@ export class Socket<R extends SocketSchema = SocketSchema> {
       ({ channel }) => leave(channel),
     ).pipe(
       Effect.flatMap(({ channel, answer }) =>
-        Deferred.await(answer).pipe(Effect.tapErrorCause(() => leave(channel))),
+        Deferred.await(answer).pipe(Effect.onError(() => leave(channel))),
       ),
     )
   }
