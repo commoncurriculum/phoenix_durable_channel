@@ -1,5 +1,5 @@
 import { effect } from "@supergrain/kernel"
-import { describe, expect, test } from "vitest"
+import { describe, expect, onTestFinished, test } from "vitest"
 import { LongPoll } from "../assets/js/phoenix_durable_channel/longpoll"
 import { Serializer } from "../assets/js/phoenix_durable_channel/serializer"
 import {
@@ -609,6 +609,51 @@ test("a held push cancelled by a callback while the rejoin sends an earlier one 
     { body: "first", number: 1 },
     { body: "last", number: 2 },
     { body: "after", number: 3 },
+  ])
+})
+
+test("a push whose encode throws during the rejoin does not stall the ones after it, and all are taken in order", async () => {
+  const sent: Array<{ body: string; number: number | undefined }> = []
+  let thrown = false
+  const socket = openSocket("/socket", {
+    reconnectAfterMs: () => 300,
+    rejoinAfterMs: () => 10,
+    encode: (message, callback) => {
+      if (message.event === "action") {
+        const { body } = message.payload as { body: string }
+        if (body === "throws" && !thrown) {
+          thrown = true
+          throw new Error("encode failed once")
+        }
+        sent.push({ body, number: message.number })
+      }
+      Serializer.encode(message, callback)
+    },
+  })
+  const reported: Array<string> = []
+  const report = (event: ErrorEvent) => {
+    reported.push(event.message)
+    event.preventDefault()
+  }
+  window.addEventListener("error", report)
+  onTestFinished(() => window.removeEventListener("error", report))
+  socket.connect()
+  const channel = socket.channel(durableTopic("throw_in_flush"), {})
+  await join(channel)
+  channel.push("kill_transport", {})
+  await waitFor(() => channel.state !== "joined")
+
+  const pushes = ["first", "throws", "last"].map((body) => channel.push("action", { body }))
+  expect(await Promise.all(pushes.map(answer))).toEqual(
+    ["first", "throws", "last"].map((body) => ({ status: "ok", response: { body } })),
+  )
+  await waitFor(() => reported.length > 0)
+  expect(reported).toEqual(["Uncaught Error: encode failed once"])
+  expect(sent).toEqual([
+    { body: "first", number: 1 },
+    { body: "last", number: 3 },
+    { body: "throws", number: 2 },
+    { body: "last", number: 3 },
   ])
 })
 

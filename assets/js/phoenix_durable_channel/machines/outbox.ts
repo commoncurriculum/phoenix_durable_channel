@@ -17,12 +17,13 @@ export type OutboxEmitted =
   | { type: "rebuffer" }
 
 type OutboxContext = Data<{
-  held: ReadonlyArray<number>
-  sent: number
-  sending: boolean
+  inFlight: ReadonlyArray<number>
+  queued: ReadonlyArray<number>
   taken: number
   tries: number
 }>
+
+const without = (ids: ReadonlyArray<number>, id: number) => ids.filter((held) => held !== id)
 
 export const outboxMachine = setup({
   types: {
@@ -31,20 +32,20 @@ export const outboxMachine = setup({
     emitted: {} as OutboxEmitted,
   },
   actors: { waitToRetry: backoff(Number) },
+  guards: {
+    hasQueued: ({ context }) => context.queued.length > 0,
+  },
   actions: {
-    append: assign(({ context }, id: number) => ({ held: [...context.held, id] })),
+    append: assign(({ context }, id: number) => ({ queued: [...context.queued, id] })),
+    requeue: assign(({ context }) => ({
+      queued: [...context.inFlight, ...context.queued],
+      inFlight: [],
+    })),
     sendNext: enqueueActions(({ context, enqueue }) => {
-      const id = context.held[context.sent]
-      if (id === undefined) return enqueue.assign({ sending: false })
-      enqueue.assign({ sent: context.sent + 1, sending: true })
-      enqueue.emit({ type: "send", id, number: context.taken + context.sent + 1 })
-    }),
-    drop: assign(({ context }, id: number) => {
-      const index = context.held.indexOf(id)
-      return {
-        held: context.held.filter((held) => held !== id),
-        sent: index < context.sent ? context.sent - 1 : context.sent,
-      }
+      const id = context.queued[0]!
+      const inFlight = [...context.inFlight, id]
+      enqueue.assign({ inFlight, queued: context.queued.slice(1) })
+      enqueue.emit({ type: "send", id, number: context.taken + inFlight.length })
     }),
     rebuffer: enqueueActions(({ context, enqueue }) => {
       enqueue.emit({ type: "rebuffer" })
@@ -53,16 +54,18 @@ export const outboxMachine = setup({
   },
 }).createMachine({
   id: "outbox",
-  context: { held: [], sent: 0, sending: false, taken: 0, tries: 0 },
+  context: { inFlight: [], queued: [], taken: 0, tries: 0 },
   initial: "away",
   on: {
     STOP: ".stopped",
-    CANCEL: { actions: { type: "drop", params: ({ event }) => event.id } },
+    ENQUEUE: { actions: { type: "append", params: ({ event }) => event.id } },
+    CANCEL: {
+      actions: assign(({ context, event }) => ({ queued: without(context.queued, event.id) })),
+    },
   },
   states: {
     away: {
       on: {
-        ENQUEUE: { actions: { type: "append", params: ({ event }) => event.id } },
         JOINED: { target: "joined", actions: assign({ taken: 0 }) },
       },
     },
@@ -71,24 +74,42 @@ export const outboxMachine = setup({
       on: { LOST: { target: "away", actions: [assign({ tries: 0 }), emit({ type: "rebuffer" })] } },
       states: {
         ready: {
-          entry: [assign({ sent: 0 }), "sendNext"],
+          entry: "requeue",
+          initial: "checking",
           on: {
-            ENQUEUE: [
-              {
-                guard: ({ context }) => context.sending,
-                actions: { type: "append", params: ({ event }) => event.id },
-              },
-              { actions: [{ type: "append", params: ({ event }) => event.id }, "sendNext"] },
-            ],
-            SENT: { actions: "sendNext" },
             TAKEN: {
               actions: [
-                { type: "drop", params: ({ event }) => event.id },
-                assign(({ context }) => ({ taken: context.taken + 1, tries: 0 })),
+                assign(({ context, event }) => ({
+                  inFlight: without(context.inFlight, event.id),
+                  taken: context.taken + 1,
+                  tries: 0,
+                })),
                 emit(({ event }) => ({ type: "taken" as const, id: event.id })),
               ],
             },
             NOT_TAKEN: { target: "backingOff", actions: "rebuffer" },
+          },
+          states: {
+            checking: {
+              always: [{ guard: "hasQueued", target: "sending" }, { target: "idle" }],
+            },
+            idle: {
+              on: {
+                ENQUEUE: {
+                  target: "sending",
+                  actions: { type: "append", params: ({ event }) => event.id },
+                },
+              },
+            },
+            sending: {
+              entry: "sendNext",
+              on: {
+                SENT: [
+                  { guard: "hasQueued", target: "sending", reenter: true },
+                  { target: "idle" },
+                ],
+              },
+            },
           },
         },
         backingOff: {
@@ -96,9 +117,6 @@ export const outboxMachine = setup({
             src: "waitToRetry",
             input: ({ context }) => ({ tries: context.tries }),
             onDone: "ready",
-          },
-          on: {
-            ENQUEUE: { actions: { type: "append", params: ({ event }) => event.id } },
           },
         },
       },
