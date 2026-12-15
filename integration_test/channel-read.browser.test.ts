@@ -314,6 +314,25 @@ test("a phoenix.js client, which joins without phx_durable, gets a plain channel
   ])
 })
 
+test("on MongoDB a plain channel's durable push appends past a durable join's fence, and the durable client gets it with nothing skipped", async () => {
+  const logs: Array<string> = []
+  const socket = openSocket("/socket", { ...fast, logger: (_kind, message) => logs.push(message) })
+  socket.connect()
+  const name = durableTopic("plain-after-fence")
+  const channel = socket.channel(name, { stream: "mongo" })
+  const seen = updates(channel)
+  await join(channel)
+
+  const client = await phoenixJs(name, { stream: "mongo" })
+  expect(client.joined).toEqual({ status: "ok", response: {} })
+  expect(await client.push("publish", { body: "plain" })).toEqual({ status: "ok", response: {} })
+  client.close()
+  await answer(channel.push("publish", { body: "durable" }))
+  await waitFor(() => seen.length === 2)
+  expect(seen).toEqual(["plain", "durable"])
+  expect(logs.filter((line) => line.includes("skipped"))).toEqual([])
+})
+
 test("a push in another epoch whose number is next in line ends the read, and what that epoch kept before it is delivered", async () => {
   const socket = openSocket("/socket", fast)
   socket.connect()

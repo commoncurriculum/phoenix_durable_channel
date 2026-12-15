@@ -67,9 +67,9 @@ if Code.ensure_loaded?(Mongo) do
     @impl PhoenixDurableChannel.Stream
     def append(socket, event, payload) do
       {number, kind} = tail(socket.topic)
-      fence = socket.assigns.phx_fence
+      fence = socket.assigns[:phx_fence]
 
-      if latest_fence(socket.topic) != fence,
+      if fence && latest_fence(socket.topic) != fence,
         do:
           raise("Mongo refused an append to #{socket.topic}: a later join replaced this channel")
 
@@ -77,7 +77,7 @@ if Code.ensure_loaded?(Mongo) do
 
       case kind do
         :fence ->
-          if fill(socket.topic, number, %{fence: fence}, message),
+          if fill(socket.topic, number, if(fence, do: %{fence: fence}, else: %{}), message),
             do: number,
             else: append(socket, event, payload)
 
