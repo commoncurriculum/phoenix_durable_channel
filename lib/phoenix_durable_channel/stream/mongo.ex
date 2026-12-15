@@ -44,42 +44,34 @@ if Code.ensure_loaded?(Mongo) do
 
     @impl PhoenixDurableChannel.Stream
     def fence(socket) do
-      token = %{fence: socket.assigns.phx_fence}
-
-      written =
-        case tail(socket.topic) do
-          {number, :fence, _latest} -> fill(socket.topic, number, %{}, token, "the fence of")
-          {number, :message, _latest} -> insert(socket.topic, number + 1, token, "the fence of")
-        end
-
-      if written == :taken, do: fence(socket), else: :ok
+      case claim(socket.topic, tail(socket.topic), %{fence: socket.assigns.phx_fence}) do
+        {:ok, _number} -> :ok
+        :taken -> fence(socket)
+      end
     end
 
     @impl PhoenixDurableChannel.Stream
     def append(socket, event, payload) do
-      {number, kind, latest} = tail(socket.topic)
+      {_number, _kind, latest} = tail = tail(socket.topic)
       held!(socket, latest)
       message = %{event: event, payload: Jason.encode!(payload), fence: latest}
 
-      written =
-        case kind do
-          :fence -> fill(socket.topic, number, %{fence: latest}, message, "an append to")
-          :message -> insert(socket.topic, number + 1, message, "an append to")
-        end
-
-      case written do
+      case claim(socket.topic, tail, message) do
         {:ok, number} -> number
         :taken -> append(socket, event, payload)
       end
     end
+
+    defp claim(topic, {number, :fence, latest}, fields), do: fill(topic, number, latest, fields)
+    defp claim(topic, {number, :message, _latest}, fields), do: insert(topic, number + 1, fields)
 
     defp held!(%{assigns: %{phx_fence: fence}} = socket, latest) when fence != latest,
       do: raise("Mongo refused an append to #{socket.topic}: a later join replaced this channel")
 
     defp held!(_socket, _latest), do: :ok
 
-    defp fill(topic, number, match, fields, what) do
-      filter = Map.merge(match, %{topic: topic, number: number, event: %{"$exists" => false}})
+    defp fill(topic, number, latest, fields) do
+      filter = %{topic: topic, number: number, fence: latest, event: %{"$exists" => false}}
 
       case Mongo.update_one(topology(), collection(), filter, %{"$set" => fields}) do
         {:ok, %Mongo.UpdateResult{matched_count: 1}} ->
@@ -89,7 +81,7 @@ if Code.ensure_loaded?(Mongo) do
           :taken
 
         {:error, error} ->
-          raise "Mongo refused #{what} #{topic}: #{Exception.message(error)}"
+          raise "Mongo refused a write to #{topic}: #{Exception.message(error)}"
       end
     end
 
@@ -104,7 +96,7 @@ if Code.ensure_loaded?(Mongo) do
       end
     end
 
-    defp insert(topic, number, fields, what) do
+    defp insert(topic, number, fields) do
       case Mongo.insert_one(
              topology(),
              collection(),
@@ -120,7 +112,7 @@ if Code.ensure_loaded?(Mongo) do
           :taken
 
         {:error, error} ->
-          raise "Mongo refused #{what} #{topic}: #{Exception.message(error)}"
+          raise "Mongo refused a write to #{topic}: #{Exception.message(error)}"
       end
     end
 
@@ -145,17 +137,10 @@ if Code.ensure_loaded?(Mongo) do
     def delivery, do: :channel
 
     @impl PhoenixDurableChannel.Stream
-    def reader(socket), do: %{type: "phoenix", last: last(socket.topic), epoch: @epoch}
+    def reader(socket), do: %{type: "phoenix", last: last(tail(socket.topic)), epoch: @epoch}
 
-    defp last(topic) do
-      case Mongo.find_one(topology(), collection(), %{topic: topic, event: %{"$exists" => true}},
-             sort: [number: -1],
-             projection: %{number: 1}
-           ) do
-        %{"number" => number} -> number
-        nil -> 0
-      end
-    end
+    defp last({number, :fence, _latest}), do: number - 1
+    defp last({number, :message, _latest}), do: number
 
     defp topology do
       case connection() do

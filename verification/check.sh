@@ -173,6 +173,7 @@ check MongoFence "  Joins = 3
   MaxNumber = 5" <<'EOF'
 noFenceCheck NothingAfterALaterFence INVARIANT
 noCarry RefusedOnlyByALaterJoin INVARIANT
+fenceFillsAny RefusedOnlyByALaterJoin INVARIANT
 fillAnyFence NothingAfterALaterFence INVARIANT
 alwaysInsertFence ClientsSeeNoGap INVARIANT
 EOF
