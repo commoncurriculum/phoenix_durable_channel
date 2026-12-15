@@ -65,12 +65,11 @@ Here == nodeEpoch[at]
 
 Joins ==
     /\ at = 0
-    /\ \E n \in Nodes, fromNow \in BOOLEAN, appAfter \in 0..MaxPublish :
+    /\ \E n \in Nodes :
         /\ at' = n
         /\ IF started
            THEN UNCHANGED <<started, from, startAt>>
-           ELSE LET f == [after |-> IF fromNow THEN sent[nodeEpoch[n]] ELSE appAfter,
-                          e |-> nodeEpoch[n]]
+           ELSE LET f == [after |-> sent[nodeEpoch[n]], e |-> nodeEpoch[n]]
                 IN /\ started' = TRUE
                    /\ from' = f
                    /\ startAt' = f
@@ -156,8 +155,7 @@ ReplyArrives ==
                               e |-> m.epoch]
                   /\ UNCHANGED <<held, delivered>>
             [] current ->
-                  /\ LET unseen == IF Broken = "deliversOld" THEN held
-                                   ELSE {n \in held : n > from.after}
+                  /\ LET unseen == {n \in held : n > from.after}
                      IN /\ delivered' = delivered \o [i \in 1..Cardinality(unseen) |->
                                                         [e |-> m.epoch, n |-> Sorted(unseen)[i]]]
                         /\ from' = [from EXCEPT !.after =

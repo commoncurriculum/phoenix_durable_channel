@@ -15,7 +15,7 @@ test.each(["memory", "mongo", "s2", "durable-streams"])(
     const params = { stream: store }
     const socket = openSocket("/socket", fast)
     socket.connect()
-    const channel = socket.channel(topic, params, { after: 0 })
+    const channel = socket.channel(topic, params)
     const seen = updates(channel)
     await join(channel)
     expect((await answer(channel.push("publish", { body: "before" }))).status).toBe("ok")
@@ -58,7 +58,7 @@ test.each(["memory", "mongo", "s2", "durable-streams"])(
     const topic = `durable:read-${store}:${Math.random().toString(36).slice(2)}`
     const socket = openSocket("/socket", fast)
     socket.connect()
-    const channel = socket.channel(topic, { stream: store }, { after: 0 })
+    const channel = socket.channel(topic, { stream: store })
     await join(channel)
     for (const body of ["one", "two", "three"]) {
       expect((await answer(channel.push("publish", { body }))).status).toBe("ok")
@@ -78,7 +78,7 @@ test.each(["memory", "mongo", "s2", "durable-streams"])(
     const topic = `durable:read-${store}:${Math.random().toString(36).slice(2)}`
     const socket = openSocket("/socket", fast)
     socket.connect()
-    const channel = socket.channel(topic, { stream: store }, { after: 0 })
+    const channel = socket.channel(topic, { stream: store })
     await join(channel)
     const unwritten = `durable:unwritten-${store}:${Math.random().toString(36).slice(2)}`
     const reply = await answer(channel.push("read", { after: 0, limit: 10, topic: unwritten }))
@@ -93,7 +93,7 @@ test.each(["mongo", "s2", "durable-streams"])(
     const topic = `durable:largest-${store}:${Math.random().toString(36).slice(2)}`
     const socket = openSocket("/socket", fast)
     socket.connect()
-    const channel = socket.channel(topic, { stream: store }, { after: 0 })
+    const channel = socket.channel(topic, { stream: store })
     await join(channel)
     const published = await answer(channel.push("publish_largest", {}))
     expect(published.status).toBe("ok")

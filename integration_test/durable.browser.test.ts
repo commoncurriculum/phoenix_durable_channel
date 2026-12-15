@@ -1,3 +1,4 @@
+import { effect } from "@supergrain/kernel"
 import { describe, expect, test } from "vitest"
 import { LongPoll } from "../assets/js/phoenix_durable_channel/longpoll"
 import { Serializer } from "../assets/js/phoenix_durable_channel/serializer"
@@ -123,6 +124,7 @@ describe.each(["memory", "mongo", "s2", "durable-streams"])("with the %s store",
       status: "error",
       response: { reason: "refused" },
     })
+    await waitFor(() => seen.length === 1)
     expect(seen).toEqual(["before"])
   })
 
@@ -137,11 +139,7 @@ describe.each(["memory", "mongo", "s2", "durable-streams"])("with the %s store",
       response: { body: "after a slow join" },
     })
 
-    const reading = socket.channel(
-      durableTopic("slow_read"),
-      { ...params, stream: "slow" },
-      { after: 0 },
-    )
+    const reading = socket.channel(durableTopic("slow_read"), { ...params, stream: "slow" })
     const seen = updates(reading)
     await join(reading)
     await answer(reading.leave())
@@ -317,7 +315,7 @@ describe.each(["memory", "mongo"])("reading from %s", (store) => {
     expect(seen).toEqual(["1", "2"])
   })
 
-  test("`after` resumes from a number the app saved, and the first read starts from now", async () => {
+  test("a channel's first read starts from its join", async () => {
     const socket = openSocket("/socket", fast)
     socket.connect()
     const name = durableTopic("after")
@@ -331,13 +329,6 @@ describe.each(["memory", "mongo"])("reading from %s", (store) => {
     await join(fresh)
     await waitFor(() => freshSeen.length === 1)
     expect(freshSeen).toEqual(["welcome"])
-    await answer(fresh.leave())
-
-    const resumed = socket.channel(name, params, { after: 1 })
-    const resumedSeen = updates(resumed)
-    await join(resumed)
-    await waitFor(() => resumedSeen.length === 3)
-    expect(resumedSeen).toEqual(["2", "3", "welcome"])
   })
 
   test("a read of more than a page gets every message, in order", async () => {
@@ -456,6 +447,58 @@ test("durable pushes made while disconnected wait past their timeout and succeed
     status: "ok",
     response: { body: "while disconnected" },
   })
+})
+
+test("push.cancel() drops a durable push never sent, which is never answered, and leaves a sent one alone", async () => {
+  const socket = openSocket("/socket", { reconnectAfterMs: () => 150, rejoinAfterMs: () => 10 })
+  socket.connect()
+  const channel = socket.channel(durableTopic("cancel"), {})
+  const seen = updates(channel)
+  await join(channel)
+
+  const sent = channel.push("action", { body: "sent" })
+  sent.cancel()
+  expect(await answer(sent)).toEqual({ status: "ok", response: { body: "sent" } })
+
+  channel.push("kill_transport")
+  await waitFor(() => channel.state !== "joined")
+  const cancelled = channel.push("publish", { body: "cancelled" })
+  const answers: Array<string> = []
+  cancelled
+    .receive("ok", () => answers.push("ok"))
+    .receive("timeout", () => answers.push("timeout"))
+  cancelled.cancel()
+  expect(cancelled.status.state).toBe("cancelled")
+  await waitFor(() => channel.state === "joined")
+  expect(await answer(channel.push("publish", { body: "after" }))).toEqual({
+    status: "ok",
+    response: {},
+  })
+  await waitFor(() => seen.length === 1)
+  expect(seen).toEqual(["after"])
+  expect(answers).toEqual([])
+})
+
+test("a durable push made and cancelled while the outbox backs off after a refusal is dropped, and the rest are numbered in order", async () => {
+  const socket = openSocket("/socket", fast)
+  socket.connect()
+  const channel = socket.channel(durableTopic("cancel_busy"), {})
+  await join(channel)
+
+  const busy = channel.push("action", { body: "busy_once" })
+  let cancelled: ReturnType<typeof channel.push> | null = null
+  const stop = effect(() => {
+    if (busy.status.state !== "buffered" || cancelled !== null) return
+    cancelled = channel.push("action", { body: "cancelled" })
+    cancelled.cancel()
+  })
+  const after = channel.push("action", { body: "after" })
+  expect(await Promise.all([answer(busy), answer(after)])).toEqual([
+    { status: "ok", response: { body: "busy_once" } },
+    { status: "ok", response: { body: "after" } },
+  ])
+  stop()
+  expect(cancelled!.status.state).toBe("cancelled")
 })
 
 test("pushes held across a deploy rollback to a plain channel time out if unanswered", async () => {

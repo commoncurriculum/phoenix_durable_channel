@@ -118,6 +118,7 @@ check DurableMessages "  MaxPush = 2
   MaxFaults = 1
   MaxStops = 0" <<'EOF'
 noReplace OneRunsAtATime INVARIANT
+cancelSent CancelledNeverRuns INVARIANT
 noOrderCheck HandledInOrder INVARIANT
 retryAdvances HandledInOrder INVARIANT
 retryIsAnswer OnlyTakenAreAnswered INVARIANT
@@ -139,7 +140,6 @@ fromStartOnReturn DeliveredOnceInOrder INVARIANT
 replyOnFirstPage CatchesUp PROPERTY
 readTimeout CatchesUp PROPERTY
 readWhileAway ReadOnlyWhileJoined INVARIANT
-deliversOld NothingAtOrBeforeAfter INVARIANT
 noEpochOnPush NothingLostButForgotten INVARIANT
 EOF
 

@@ -40,6 +40,15 @@ export class Outbox {
     this.actor.send({ type: "ENQUEUE", id })
   }
 
+  cancelled(push: Push): void {
+    for (const [id, held] of this.pushes) {
+      if (held !== push) continue
+      this.pushes.delete(id)
+      this.actor.send({ type: "CANCEL", id })
+      return
+    }
+  }
+
   joined(): void {
     this.actor.send({ type: "JOINED" })
   }

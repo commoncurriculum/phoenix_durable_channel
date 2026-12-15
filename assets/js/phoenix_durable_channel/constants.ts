@@ -32,7 +32,7 @@ export const decodeChannelState = Schema.decodeUnknownSync(
 )
 
 export const decodePushState = Schema.decodeUnknownSync(
-  Schema.Literal("buffered", "sent", "ok", "error", "timeout"),
+  Schema.Literal("buffered", "sent", "ok", "error", "timeout", "closed", "cancelled"),
 )
 
 export const CHANNEL_EVENTS = {
@@ -43,7 +43,6 @@ export const CHANNEL_EVENTS = {
   leave: "phx_leave",
   read: "phx_read",
   reader: "phx_reader",
-  skipped: "phx_skipped",
 } as const
 
 export const TRANSPORTS = {

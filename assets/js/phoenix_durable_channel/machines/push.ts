@@ -2,10 +2,11 @@ import { assign, emit, setup } from "xstate"
 import { sleep, type Data } from "../actors"
 
 export type ReplyStatus = "ok" | "error" | "timeout"
-export type PushState = "buffered" | "sent" | ReplyStatus
+export type PushState = "buffered" | "sent" | ReplyStatus | "closed" | "cancelled"
 
 type PushEvent =
   | { type: "SEND"; ref: string; durable: boolean }
+  | { type: "CANCEL" }
   | { type: "REPLY"; status: string; response: unknown }
   | { type: "CONNECTION_LOST" }
   | { type: "CHANNEL_CLOSED" }
@@ -61,7 +62,7 @@ export const pushMachine = setup({
     response: undefined,
   }),
   initial: "buffered",
-  on: { CHANNEL_CLOSED: ".timeout" },
+  on: { CHANNEL_CLOSED: ".closed" },
   states: {
     buffered: {
       tags: "buffered",
@@ -73,6 +74,11 @@ export const pushMachine = setup({
       },
       on: {
         SEND: { target: "sent", actions: sent },
+      },
+      initial: "unsent",
+      states: {
+        unsent: { on: { CANCEL: "#push.cancelled" } },
+        resending: {},
       },
     },
     sent: {
@@ -87,11 +93,16 @@ export const pushMachine = setup({
           { guard: "isOk", target: "ok", actions: keepResponse },
           { target: "error", actions: keepResponse },
         ],
-        CONNECTION_LOST: [{ guard: "isDurable", target: "buffered" }, { target: "timeout" }],
+        CONNECTION_LOST: [
+          { guard: "isDurable", target: "buffered.resending" },
+          { target: "timeout" },
+        ],
       },
     },
     ok: { type: "final", tags: "ok", entry: { type: "finish", params: "ok" } },
     error: { type: "final", tags: "error", entry: { type: "finish", params: "error" } },
     timeout: { type: "final", tags: "timeout", entry: { type: "finish", params: "timeout" } },
+    closed: { type: "final", tags: "closed", entry: { type: "finish", params: "timeout" } },
+    cancelled: { type: "final", tags: "cancelled" },
   },
 })

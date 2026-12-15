@@ -29,7 +29,6 @@ export interface ChannelSocket {
 
 export interface ChannelOptions {
   readers?: Record<string, ReaderFactory>
-  after?: number
 }
 
 export interface ChannelEvent {
@@ -50,7 +49,7 @@ type NonNeverKey<T> = {
 export type EventName<S extends ChannelSchema> = NonNeverKey<S["events"]> & string
 export type Failure<Answerable> =
   Required<Answerable> extends { error: infer Response } ? Response : unknown
-type Optional<P, Rest extends Array<unknown>> = {} extends P
+export type Optional<P, Rest extends Array<unknown>> = {} extends P
   ? [payload?: P, ...rest: Partial<Rest>]
   : [payload: P, ...rest: Partial<Rest>]
 export type JoinArgs<S extends ChannelSchema> = Optional<
@@ -65,10 +64,7 @@ type Lifecycle = {
   [CHANNEL_EVENTS.close]: unknown
   [CHANNEL_EVENTS.error]: unknown
 }
-type Received<S extends ChannelSchema> = Pushes<S> &
-  Lifecycle & {
-    [CHANNEL_EVENTS.skipped]: { after: number; next: number }
-  }
+type Received<S extends ChannelSchema> = Pushes<S> & Lifecycle
 
 export type Trigger = (
   event: string,
@@ -104,10 +100,6 @@ export class Channel<S extends ChannelSchema = ChannelSchema> {
     readonly socket: ChannelSocket,
     options: ChannelOptions = {},
   ) {
-    if (options.after !== undefined && !(Number.isInteger(options.after) && options.after >= 0))
-      throw new Error(
-        `tried to read '${topic}' after ${options.after}, which is not a whole number of 0 or more`,
-      )
     this.params = typeof params === "function" ? params : () => params
     this.options = options
     this.status = createReactive<{ state: ChannelState }>({ state: "closed" })
@@ -314,9 +306,7 @@ export class Channel<S extends ChannelSchema = ChannelSchema> {
         push: (event, payload = {}, timeout = this.timeout) =>
           this.enqueue(event, payload, timeout),
         trigger: (event, payload, ref, joinRef) => this.trigger(event, payload, ref, joinRef),
-        emit: (event, payload) => this.emit(event, payload),
       },
-      this.options.after,
       this.options.readers,
     )
   }
@@ -330,7 +320,17 @@ export class Channel<S extends ChannelSchema = ChannelSchema> {
   private enqueue(event: string, payload: unknown, timeout: number): Push {
     const outbox =
       this.durable !== null && isDurablePush(event, payload) ? this.durable.outbox : null
-    const push = new Push(event, payload, timeout, outbox !== null, () => this.pushes.delete(push))
+    const push = new Push(event, payload, timeout, outbox !== null)
+    push.actor.subscribe({
+      complete: () => {
+        this.pushes.delete(push)
+        if (push.actor.getSnapshot().hasTag("cancelled")) this.durable?.outbox.cancelled(push)
+      },
+    })
+    if (this.actor.getSnapshot().status === "done") {
+      push.actor.send({ type: "CHANNEL_CLOSED" })
+      return push
+    }
     if (outbox !== null) {
       outbox.add(push)
       return push

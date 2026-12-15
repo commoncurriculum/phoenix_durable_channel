@@ -109,7 +109,7 @@
     "model": ["ChannelRead.StoreForgets", "StreamReader.StoreForgets"],
     "jepsen": [],
     "tests": [
-      "a gap is fetched, and what the server no longer has is skipped, logged and told to the channel's phx_skipped"
+      "a gap is fetched, and what the server no longer has is skipped and logged"
     ]
   },
   {

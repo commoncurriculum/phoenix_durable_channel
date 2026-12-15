@@ -232,9 +232,7 @@ end
 
 ### 2d. The client: open the channel
 
-The client turns nothing on: the server decides. It joins every channel with `phx_durable: true`. A channel whose server answers the join with `phx_durable: true` is durable: every push on it is numbered and sent again until the server answers it, except Phoenix's own `phx_` events and binary payloads, which go as plain pushes. A channel whose server answers without it is a plain Phoenix channel.
-
-The `id` is one per page load. A push is answered `"ok"` or `"error"` exactly once, and `channel.on` gets each durable message once and in order.
+Client code does not change, and never says or checks what is durable: that is the server's `use PhoenixDurableChannel.Channel` and `push_durable/3`. The `id` is one per page load.
 
 ```ts
 const id = crypto.randomUUID()
@@ -249,7 +247,7 @@ channel
 channel.on("new_msg", (message) => {})
 ```
 
-A push on a durable channel is answered `"timeout"` only when its channel is closed (`channel.leave()`); a dropped connection is not an answer. It waits, and goes again after the rejoin.
+With that server channel, a push is answered `"ok"` or `"error"` exactly once, and a dropped connection is not an answer: it waits, goes again after the rejoin, and is answered `"timeout"` only when its channel is closed (`channel.leave()`). `channel.on` gets each `push_durable/3` message once and in order. How the client does this is in [How durable messages work](#how-durable-messages-work).
 
 ### 2e. Deploying it
 
@@ -292,14 +290,36 @@ channel
 channel.on("new_msg", ({ body }) => {})
 ```
 
-Every push, join and leave also has `.effect`, an Effect TS `Effect<Ok, Error | Cause.TimeoutException>` of the same answer: it succeeds with `"ok"`'s result, fails with `"error"`'s error, and fails with a `TimeoutException` on `"timeout"`. Running it after the answer came gives that answer again; it does not send the push again. Interrupting it stops waiting and leaves the push as it is.
+`push.cancel()` drops a push that was never sent: it never goes, is never answered, and its `status.state` is `"cancelled"`. A push already sent stays as it is, since the server may have run it. A push its channel's leave or close ends is answered `"timeout"`, as in Phoenix, and its `status.state` is `"closed"`.
+
+A channel receives what is appended after its first join. A new channel option, the third argument of `socket.channel`, is `readers` (below).
+
+## Effect
+
+`phoenix_durable_channel/effect` is a set of [Effect TS](https://effect.website) functions over the real `Socket` and `Channel` above. They hand back those objects, so everything on them (`on`, `off`, `onClose`, `Presence`, `status`) works as it does without Effect. Nothing happens until an Effect runs.
 
 ```ts
-const sent = channel.push("new_msg", { body }).effect
-//    ^? Effect<{ id: string }, { reason: string } | Cause.TimeoutException>
+import { Effect } from "effect"
+import { Presence } from "phoenix_durable_channel"
+import { Channel, Socket } from "phoenix_durable_channel/effect"
+
+const program = Effect.scoped(
+  Effect.gen(function* () {
+    const socket = yield* Socket.connect<Routes>("/socket", { params: { id } })
+    const room = yield* Channel.open(socket, "room:lobby", { token })
+    room.on("new_msg", ({ body }) => {})
+    const presence = new Presence(room)
+    const joined = yield* Channel.join(room)
+    const { id: messageId } = yield* Channel.push(joined, "new_msg", { body })
+  }),
+)
 ```
 
-New channel options, the third argument of `socket.channel`: `after` (the number of the last server message the app already has, a whole number of 0 or more, or `socket.channel` throws; without it the channel receives what is appended after its first join) and `readers` (below).
+- `Socket.connect` and `Channel.open` are scoped: the channel leaves and the socket disconnects when the scope closes. Bind handlers and `Presence` between `Channel.open` and `Channel.join`, as with `socket.channel` and `channel.join`, so nothing the server sends on join is missed.
+- `Channel.join` succeeds with the channel, typed `Joined`, once the server accepts the join. It fails with the join's first answer: `JoinError` (the server's `{:error, reply}`, typed by the route's join `error`), `JoinTimeout`, or `ChannelClosed` when the channel closes first, such as when another `socket.channel` of the same topic replaces it. As in Phoenix, a channel whose join failed keeps rejoining until it leaves, and interrupting a join only stops the wait. `Channel.join` sends the join only the first time it runs; a later run succeeds at once on a joined channel and otherwise answers with the channel's next rejoin, so `Effect.retry` retries on Phoenix's rejoins.
+- `Channel.push` takes only a `Joined` channel, so a push before a join does not type check. It sends the push each time it runs, so `Effect.retry` and `Effect.repeat` send it again. It succeeds with the event's result and fails with `PushError` (the server's `{:error, reply}`, typed by the event's `error`), `PushTimeout`, or `ChannelClosed` when the channel leaves or closes first.
+- Interrupting a push that was never sent drops it, as `push.cancel()` does. Interrupting one already sent only stops the wait: the server may have run it.
+- Every failure is a tagged error with the `topic`, and the `event` for a push, so `Effect.catchTag("PushError", ...)` picks one out.
 
 ## Tracing
 
@@ -320,13 +340,13 @@ const socket = new Socket("/socket", {
 - `shouldTraceMessage({ topic, event, payload, parent })` decides whether an incoming message gets that span; `parent` is the span context in its `meta`, if any. Without it, every message does. The one above traces only messages the server sent as part of a trace; `({ event }) => !event.startsWith("presence_")` would leave out presence.
 - `context({ topic, pattern, event, payload })` returns the context the handlers of a message `shouldTraceMessage` leaves out run in, such as one holding a span the app starts for the work the message causes. Without it, they run in the active context.
 - `topicPattern(topic)` gives the span's name and `messaging.destination.template`, the general form of the topic that many topics share, like the topic pattern a Phoenix socket routes with `channel "room:*", RoomChannel`. Without it, everything after the first `:` becomes `*`, so `room:lobby` gives `process room:*`.
-- The library's own pushes (`phx_join`, `phx_read`, `phx_reader`, …) carry no context, and the events the client raises itself (`phx_error`, `phx_close`, `phx_skipped`) run outside any span and never reach `shouldTraceMessage`.
+- The library's own pushes (`phx_join`, `phx_read`, `phx_reader`, …) carry no context, and the events the client raises itself (`phx_error`, `phx_close`) run outside any span and never reach `shouldTraceMessage`.
 
 On the server, a wrapper that reads the context from `handle_in/3`'s payload, such as a channel instrumentation, goes before `use PhoenixDurableChannel.Channel`. The `use` that comes last wraps the others, so the durable channel then hands the wrapper a durable message's plain payload.
 
 ## How durable messages work
 
-On the wire, a durable message's number is a sixth element of the V2 frame, `[join_ref, ref, topic, event, payload, number]`, and one the server pushes adds its epoch as a seventh. The client joins every channel with `phx_durable: true`. The server channel assigns `phx_durable` and adds `phx_durable: true` to the join reply, so the client knows the server speaks durable messages. On a channel joined without it, `phx_read`, `phx_reader` and any numbered frame are answered `{:error, %{reason: "invalid"}}`, as is a numbered frame whose number is not a positive integer, a `phx_read` with an `after` that is not a number of 0 or more, or on a stream that is not read through the channel.
+On the wire, a durable message's number is a sixth element of the V2 frame, `[join_ref, ref, topic, event, payload, number]`, and one the server pushes adds its epoch as a seventh. The client joins every channel with `phx_durable: true`. The server channel assigns `phx_durable` and adds `phx_durable: true` to the join reply, so the client knows the server speaks durable messages. The client then numbers every push on that channel and sends it again until the server answers it, except Phoenix's own `phx_` events and binary payloads, which go as plain pushes; a join answered without it makes a plain Phoenix channel. On a channel joined without it, `phx_read`, `phx_reader` and any numbered frame are answered `{:error, %{reason: "invalid"}}`, as is a numbered frame whose number is not a positive integer, a `phx_read` with an `after` that is not a number of 0 or more, or on a stream that is not read through the channel.
 
 **The client's pushes:**
 
@@ -340,9 +360,9 @@ On the wire, a durable message's number is a sixth element of the V2 frame, `[jo
 
 **The server's durable messages:**
 
-- They go to the stream. Right after a durable join, once the topic's earlier process is gone, the server pushes `phx_reader`: where to read them, and `last`, the stream's last number then. A client with no `after` starts after `last`, so nothing durable after its join is missed however late its read opens.
+- They go to the stream. Right after a durable join, once the topic's earlier process is gone, the server pushes `phx_reader`: where to read them, and `last`, the stream's last number then. The client starts after `last`, so nothing durable after its join is missed however late its read opens.
 - A read through the channel pauses while the channel is not joined and starts again after the rejoin, so a read never waits in the socket's buffer. A read from the store's own protocol goes on regardless.
-- A message the store no longer has is skipped: the client delivers the next one it has, logs `<topic> skipped durable messages <from> to <to>, which the store no longer has` through the socket's `logger`, and triggers `phx_skipped` on the channel with `{after, next}`: the numbers after `after` and before `next` are gone, and `next` may not exist yet, so `channel.on("phx_skipped", ...)` can reload what the app shows.
+- A message the store no longer has is skipped: the client delivers the next one it has, logs `<topic> skipped durable messages <from> to <to>, which the store no longer has` through the socket's `logger`, and goes on. A client gone longer than the store keeps messages reloads on rejoin, as any Phoenix client does.
 - A join answered `ok` without `phx_durable: true`, as a server without this library answers, makes the channel a plain Phoenix channel until its next join.
 
 ## Stores

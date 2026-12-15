@@ -225,12 +225,12 @@ test("a buffered push's timer starts again when it is sent", async () => {
   const socket = openSocket()
   const channel = socket.channel(topic("buffered_timer"))
   channel.join()
-  const buffered = channel.push("slow", { sleep: 200 }, 300)
-  await new Promise((resolve) => setTimeout(resolve, 200))
+  const buffered = channel.push("slow", { sleep: 700 }, 1000)
+  await new Promise((resolve) => setTimeout(resolve, 400))
   socket.connect()
   expect(await answer(buffered)).toEqual({
     status: "ok",
-    response: { sleep: 200 },
+    response: { sleep: 700 },
   })
 })
 
@@ -256,4 +256,18 @@ test("a newer channel object for a topic closes the older one", async () => {
   await join(newer)
   expect((await answer(older.leave())).status).toBe("ok")
   expect(socket.channels).toEqual([newer])
+})
+
+test("a leave cut short by a newer channel object for the topic is answered", async () => {
+  const socket = openSocket()
+  socket.connect()
+  const room = topic("duplicate_leaving")
+  const older = socket.channel(room)
+  await join(older)
+  const leave = older.leave()
+  expect(older.state).toBe("leaving")
+  const newer = socket.channel(room)
+  expect((await answer(leave)).status).toBe("ok")
+  expect(older.state).toBe("closed")
+  await join(newer)
 })

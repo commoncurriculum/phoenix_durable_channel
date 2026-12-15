@@ -20,7 +20,6 @@ export interface ReaderChannel {
   readonly socket: ChannelSocket
   push(event: string, payload?: unknown, timeout?: number): Push
   trigger: Trigger
-  emit(event: string, payload: unknown): void
 }
 
 export class Reader {
@@ -29,7 +28,6 @@ export class Reader {
 
   constructor(
     private readonly channel: ReaderChannel,
-    after: number | undefined,
     readers: Record<string, ReaderFactory> | undefined,
   ) {
     const { socket } = channel
@@ -48,18 +46,17 @@ export class Reader {
           waitToRead: backoff((tries) => socket.rejoinAfterMs(tries)),
         },
       }),
-      { after: after ?? null },
+      undefined,
       ignore,
       (event) => {
         switch (event.type) {
           case "deliver":
             return channel.trigger(event.message.event, event.message.payload)
           case "skipped":
-            socket.log(
+            return socket.log(
               "channel",
               `${channel.topic} skipped durable messages ${event.after + 1} to ${event.next - 1}, which the store no longer has`,
             )
-            return channel.emit(CHANNEL_EVENTS.skipped, { after: event.after, next: event.next })
           case "read":
             return channel
               .push(CHANNEL_EVENTS.read, { after: event.after }, Infinity)
