@@ -201,6 +201,20 @@ defmodule TestServer.RoomChannel do
     {:ok, %{joins: TestServer.Joins.increment(topic), params: params}, socket}
   end
 
+  def join("room:once" <> _ = topic, %{"fail" => fail} = params, socket) do
+    case {TestServer.Joins.first_time?("failed:" <> topic), fail} do
+      {true, "deny"} ->
+        {:error, %{reason: "denied"}}
+
+      {true, "sleep"} ->
+        Process.sleep(300)
+        {:ok, %{joins: TestServer.Joins.increment(topic), params: params}, socket}
+
+      {false, _fail} ->
+        {:ok, %{joins: TestServer.Joins.increment(topic), params: params}, socket}
+    end
+  end
+
   def join(topic, params, socket) do
     {:ok, %{joins: TestServer.Joins.increment(topic), params: params}, socket}
   end

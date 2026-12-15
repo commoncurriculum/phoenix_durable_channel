@@ -1,20 +1,14 @@
-import { Effect, Fiber, Option } from "effect"
+import { Cause, Effect, Fiber, Option } from "effect"
 import { expect, expectTypeOf, test } from "vitest"
 import { Presence, type Channel as PhoenixChannel } from "../assets/js/phoenix_durable_channel"
-import {
-  Channel,
-  ChannelClosed,
-  JoinError,
-  JoinTimeout,
-  PushError,
-  PushTimeout,
-  Socket,
-  type Joined,
-} from "../assets/js/phoenix_durable_channel/effect"
+import { Channel, ChannelClosed, Socket } from "../assets/js/phoenix_durable_channel/effect"
 import { durableTopic, fast, phoenixUrl, topic, waitFor } from "./support/helpers"
 
 type Room = {
-  join: { params: { hello?: string; sleep?: number }; result: { joins: number } }
+  join: {
+    params: { hello?: string; sleep?: number; fail?: "deny" | "sleep" }
+    result: { joins: number }
+  }
   events: {
     echo: { params: { word: string }; result: { word: string } }
     error: { params: { reason: string }; result: never; error: { reason: string } }
@@ -66,10 +60,10 @@ test("connect and open are scoped and give the real socket and channel; closing 
         const socket = yield* Socket.connect<Routes>(url, fast)
         const opened = yield* Channel.open(socket, room("effect"), { hello: "world" })
         expectTypeOf(opened).toEqualTypeOf<PhoenixChannel<Room>>()
-        expectTypeOf<PhoenixChannel<Room>>().not.toMatchTypeOf<Joined<Room>>()
         expect(socket.channels).toEqual([opened])
-        const channel = yield* Channel.join(opened)
-        expectTypeOf(channel).toEqualTypeOf<Joined<Room>>()
+        const joining = Channel.join(opened)
+        expectTypeOf(joining).toEqualTypeOf<Effect.Effect<PhoenixChannel<Room>, ChannelClosed>>()
+        const channel = yield* joining
         expect(channel).toBe(opened)
         expect(channel.status.state).toBe("joined")
         expect(socket.status.connectionState).toBe("open")
@@ -142,7 +136,7 @@ test("a push is sent each time its Effect runs, and not before", async () => {
   )
 })
 
-test("a push fails with the server's error, a timeout, or the channel's close, each tagged", async () => {
+test("a push fails with the server's error as it is, or, as in Phoenix, a timeout, also when its channel leaves", async () => {
   const { left, inFlight } = await Effect.runPromise(
     Effect.scoped(
       Effect.gen(function* () {
@@ -151,26 +145,41 @@ test("a push fails with the server's error, a timeout, or the channel's close, e
         const inFlight = yield* Effect.forkDaemon(Channel.push(channel, "noreply", {}, 5_000))
 
         const refused = yield* Effect.flip(Channel.push(channel, "error", { reason: "no" }))
-        expectTypeOf(refused).toEqualTypeOf<
-          PushError<{ reason: string }> | PushTimeout | ChannelClosed
-        >()
-        expect(refused).toEqual(
-          new PushError({ topic: channel.topic, event: "error", error: { reason: "no" } }),
-        )
+        expectTypeOf(refused).toEqualTypeOf<{ reason: string } | Cause.TimeoutException>()
+        expect(refused).toEqual({ reason: "no" })
 
-        expect(yield* Effect.flip(Channel.push(channel, "noreply", {}, 50))).toEqual(
-          new PushTimeout({ topic: channel.topic, event: "noreply" }),
+        expect(yield* Effect.flip(Channel.push(channel, "noreply", {}, 50))).toBeInstanceOf(
+          Cause.TimeoutException,
         )
         return { left: channel, inFlight }
       }),
     ),
   )
-  expect(await Effect.runPromise(Effect.flip(Fiber.join(inFlight)))).toEqual(
-    new ChannelClosed({ topic: left.topic }),
+  expect(await Effect.runPromise(Effect.flip(Fiber.join(inFlight)))).toBeInstanceOf(
+    Cause.TimeoutException,
   )
   expect(
     await Effect.runPromise(Effect.flip(Channel.push(left, "echo", { word: "late" }))),
-  ).toEqual(new ChannelClosed({ topic: left.topic }))
+  ).toBeInstanceOf(Cause.TimeoutException)
+})
+
+test("a push made before the join answers is buffered and sent once the channel joins, as in Phoenix", async () => {
+  const echoed = await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const socket = yield* Socket.connect<Routes>(url, fast)
+        const channel = yield* Channel.open(socket, room("slow"), { sleep: 100 })
+        const joining = yield* Effect.fork(Channel.join(channel))
+        yield* Effect.yieldNow()
+        expect(channel.status.state).toBe("joining")
+        const echoed = yield* Channel.push(channel, "echo", { word: "early" })
+        expect(channel.status.state).toBe("joined")
+        yield* Fiber.join(joining)
+        return echoed
+      }),
+    ),
+  )
+  expect(echoed).toEqual({ word: "early" })
 })
 
 test("a push the server answers while its channel leaves gets that answer, plain or durable", async () => {
@@ -195,7 +204,7 @@ test("a push the server answers while its channel leaves gets that answer, plain
   expect(await Effect.runPromise(Fiber.join(kept))).toEqual({ body: "slow" })
 })
 
-test("a durable push still waiting when its channel closes fails with ChannelClosed", async () => {
+test("a durable push still waiting when another join replaces its channel fails with a timeout, as in Phoenix", async () => {
   await Effect.runPromise(
     Effect.scoped(
       Effect.gen(function* () {
@@ -205,48 +214,55 @@ test("a durable push still waiting when its channel closes fails with ChannelClo
         const waiting = yield* Effect.fork(Channel.push(channel, "action", { body: "slow" }))
         yield* Effect.sleep(50)
         yield* Channel.join(yield* Channel.open(socket, name, {}))
-        expect(yield* Effect.flip(Fiber.join(waiting))).toEqual(new ChannelClosed({ topic: name }))
+        expect(yield* Effect.flip(Fiber.join(waiting))).toBeInstanceOf(Cause.TimeoutException)
       }),
     ),
   )
 })
 
-test("a join fails with the server's first answer and, as in Phoenix, the channel goes on rejoining until its scope closes", async () => {
-  const { denied, slowChannel } = await Effect.runPromise(
+test("a join refused or timed out waits through Phoenix's rejoins and succeeds once the server accepts", async () => {
+  const answers = await Effect.runPromise(
     Effect.scoped(
       Effect.gen(function* () {
         const socket = yield* Socket.connect<Routes>(url, { ...fast, timeout: 100 })
+        const answers: Array<string> = []
+        const refusedOnce = yield* Channel.open(socket, room("once-deny"), { fail: "deny" })
+        const slowOnce = yield* Channel.open(socket, room("once-sleep"), { fail: "sleep" })
+        refusedOnce.actor.on("answerJoin", ({ status }) => answers.push(`deny ${status}`))
+        slowOnce.actor.on("answerJoin", ({ status }) => answers.push(`sleep ${status}`))
+        expect(yield* Channel.join(refusedOnce)).toBe(refusedOnce)
+        expect(yield* Channel.join(slowOnce)).toBe(slowOnce)
+        expect(refusedOnce.status.state).toBe("joined")
+        expect(slowOnce.status.state).toBe("joined")
+        return answers
+      }),
+    ),
+  )
+  expect(answers.filter((answer) => answer.startsWith("deny"))).toEqual(["deny error", "deny ok"])
+  const slow = answers.filter((answer) => answer.startsWith("sleep"))
+  expect(slow.at(0)).toBe("sleep timeout")
+  expect(slow.at(-1)).toBe("sleep ok")
+})
 
+test("a join the server always refuses waits until its channel closes, and then fails with ChannelClosed", async () => {
+  const denied = await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const socket = yield* Socket.connect<Routes>(url, fast)
         const denied = yield* Channel.open(socket, "room:deny", {})
-        const refused = yield* Effect.flip(Channel.join(denied))
-        expectTypeOf(refused).toEqualTypeOf<JoinError<unknown> | JoinTimeout | ChannelClosed>()
-        expect(refused).toEqual(new JoinError({ topic: "room:deny", error: { reason: "denied" } }))
+        expect(yield* Effect.timeoutOption(Channel.join(denied), 200)).toEqual(Option.none())
         expect(denied.status.state).not.toBe("closed")
-        let runs = 0
-        const retried = yield* Effect.flip(
-          Effect.retry(
-            Effect.suspend(() => {
-              runs++
-              return Channel.join(denied)
-            }),
-            { times: 2 },
-          ),
+        const joining = yield* Effect.fork(Channel.join(denied))
+        yield* Effect.yieldNow()
+        denied.leave()
+        expect(yield* Effect.flip(Fiber.join(joining))).toEqual(
+          new ChannelClosed({ topic: "room:deny" }),
         )
-        expect(retried).toEqual(new JoinError({ topic: "room:deny", error: { reason: "denied" } }))
-        expect(runs).toBe(3)
-
-        const slow = room("slow")
-        const slowChannel = yield* Channel.open(socket, slow, { sleep: 300 })
-        expect(yield* Effect.flip(Channel.join(slowChannel))).toEqual(
-          new JoinTimeout({ topic: slow }),
-        )
-        expect(slowChannel.status.state).not.toBe("closed")
-        return { denied, slowChannel }
+        return denied
       }),
     ),
   )
   expect(denied.status.state).toBe("closed")
-  expect(slowChannel.status.state).toBe("closed")
 })
 
 test("interrupting a join stops the wait, and the channel joins anyway, as in Phoenix; joining again waits for that join", async () => {
@@ -355,4 +371,24 @@ test("interrupting a durable push already sent stops the wait, and the server st
       }),
     ),
   )
+})
+
+test("a join racing its channel being left fails with ChannelClosed", async () => {
+  const error = await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const socket = yield* Socket.connect<Routes>(url, fast)
+        const opened = yield* Channel.open(socket, room("effect-race-leave"), {})
+        return yield* Effect.flip(
+          Effect.timeoutFail(
+            Effect.all([Channel.join(opened), Effect.sync(() => opened.leave())], {
+              concurrency: "unbounded",
+            }),
+            { duration: 1000, onTimeout: () => "hung" as const },
+          ),
+        )
+      }),
+    ),
+  )
+  expect(error).toBeInstanceOf(ChannelClosed)
 })
