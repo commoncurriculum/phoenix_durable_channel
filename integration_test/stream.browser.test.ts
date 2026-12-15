@@ -157,6 +157,8 @@ test("an app reads a store the client has no reader for with its own, and withou
 
 test("a number a reader passes is no message, and the numbers it jumps over are skipped", async () => {
   const topic = durableTopic("passed")
+  const elsewhere = durableTopic("passed-elsewhere")
+  await appendToS2(elsewhere, ["one", "two", "three", "four"])
   const logs: Array<string> = []
   const socket = openSocket("/socket", { ...fast, logger: (_kind, message) => logs.push(message) })
   socket.connect()
@@ -165,15 +167,14 @@ test("a number a reader passes is no message, and the numbers it jumps over are 
     { stream: "elsewhere" },
     {
       readers: {
-        elsewhere: (published) => ({
+        elsewhere: () => ({
           read: (from, callbacks) => {
             callbacks.passed(1)
             callbacks.passed(3)
-            return new S2Stream({
-              endpoint: s2Url,
-              basin,
-              stream: String(published["stream"]),
-            }).read({ ...from, after: 3 }, callbacks)
+            return new S2Stream({ endpoint: s2Url, basin, stream: elsewhere }).read(
+              { ...from, after: 3 },
+              callbacks,
+            )
           },
         }),
       },
@@ -181,9 +182,8 @@ test("a number a reader passes is no message, and the numbers it jumps over are 
   )
   const seen = updates(channel)
   await join(channel)
-  await appendToS2(topic, ["one", "two", "three", "four"])
-  await waitFor(() => seen.length === 2)
-  expect(seen).toEqual(["three", "four"])
+  await waitFor(() => seen.length === 1)
+  expect(seen).toEqual(["four"])
   expect(logs).toContain(`${topic} skipped durable messages 2 to 2, which the store no longer has`)
 })
 

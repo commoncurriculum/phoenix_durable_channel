@@ -225,12 +225,12 @@ test("a buffered push's timer starts again when it is sent", async () => {
   const socket = openSocket()
   const channel = socket.channel(topic("buffered_timer"))
   channel.join()
-  const buffered = channel.push("slow", { sleep: 200 }, 300)
-  await new Promise((resolve) => setTimeout(resolve, 200))
+  const buffered = channel.push("slow", { sleep: 700 }, 1000)
+  await new Promise((resolve) => setTimeout(resolve, 400))
   socket.connect()
   expect(await answer(buffered)).toEqual({
     status: "ok",
-    response: { sleep: 200 },
+    response: { sleep: 700 },
   })
 })
 

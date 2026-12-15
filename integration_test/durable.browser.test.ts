@@ -124,6 +124,7 @@ describe.each(["memory", "mongo", "s2", "durable-streams"])("with the %s store",
       status: "error",
       response: { reason: "refused" },
     })
+    await waitFor(() => seen.length === 1)
     expect(seen).toEqual(["before"])
   })
 
