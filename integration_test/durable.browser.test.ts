@@ -138,11 +138,7 @@ describe.each(["memory", "mongo", "s2", "durable-streams"])("with the %s store",
       response: { body: "after a slow join" },
     })
 
-    const reading = socket.channel(
-      durableTopic("slow_read"),
-      { ...params, stream: "slow" },
-      { after: 0 },
-    )
+    const reading = socket.channel(durableTopic("slow_read"), { ...params, stream: "slow" })
     const seen = updates(reading)
     await join(reading)
     await answer(reading.leave())
@@ -318,7 +314,7 @@ describe.each(["memory", "mongo"])("reading from %s", (store) => {
     expect(seen).toEqual(["1", "2"])
   })
 
-  test("`after` resumes from a number the app saved, and the first read starts from now", async () => {
+  test("a channel's first read starts from its join", async () => {
     const socket = openSocket("/socket", fast)
     socket.connect()
     const name = durableTopic("after")
@@ -332,13 +328,6 @@ describe.each(["memory", "mongo"])("reading from %s", (store) => {
     await join(fresh)
     await waitFor(() => freshSeen.length === 1)
     expect(freshSeen).toEqual(["welcome"])
-    await answer(fresh.leave())
-
-    const resumed = socket.channel(name, params, { after: 1 })
-    const resumedSeen = updates(resumed)
-    await join(resumed)
-    await waitFor(() => resumedSeen.length === 3)
-    expect(resumedSeen).toEqual(["2", "3", "welcome"])
   })
 
   test("a read of more than a page gets every message, in order", async () => {

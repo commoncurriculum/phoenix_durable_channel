@@ -140,7 +140,6 @@ fromStartOnReturn DeliveredOnceInOrder INVARIANT
 replyOnFirstPage CatchesUp PROPERTY
 readTimeout CatchesUp PROPERTY
 readWhileAway ReadOnlyWhileJoined INVARIANT
-deliversOld NothingAtOrBeforeAfter INVARIANT
 noEpochOnPush NothingLostButForgotten INVARIANT
 EOF
 

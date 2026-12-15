@@ -29,7 +29,6 @@ export class Reader {
 
   constructor(
     private readonly channel: ReaderChannel,
-    after: number | undefined,
     readers: Record<string, ReaderFactory> | undefined,
   ) {
     const { socket } = channel
@@ -48,7 +47,7 @@ export class Reader {
           waitToRead: backoff((tries) => socket.rejoinAfterMs(tries)),
         },
       }),
-      { after: after ?? null },
+      undefined,
       ignore,
       (event) => {
         switch (event.type) {

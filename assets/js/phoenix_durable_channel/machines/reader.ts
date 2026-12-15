@@ -22,7 +22,6 @@ export type ReaderEmitted =
 export type ReadingInput = { published: PublishedReader; from: Position }
 
 type ReaderContext = Data<{
-  after: number | null
   published: PublishedReader
   from: Position
   left: ReadonlyMap<string, number>
@@ -34,7 +33,6 @@ type ReaderContext = Data<{
 const reader = setup({
   types: {
     context: {} as ReaderContext,
-    input: {} as { after: number | null },
     events: {} as ReaderEvent,
     emitted: {} as ReaderEmitted,
   },
@@ -95,8 +93,7 @@ const takeRead = reader.enqueueActions(({ context, event, enqueue }) => {
 
 export const readerMachine = reader.createMachine({
   id: "reader",
-  context: ({ input }) => ({
-    after: input.after,
+  context: () => ({
     published: { type: "unpublished", last: 0 },
     from: { after: 0, epoch: "", resume: null },
     left: new Map(),
@@ -118,10 +115,10 @@ export const readerMachine = reader.createMachine({
       on: {
         PUBLISHED: {
           target: "joined",
-          actions: assign(({ context, event }) => ({
+          actions: assign(({ event }) => ({
             published: event.reader,
             from: {
-              after: context.after ?? event.reader.last,
+              after: event.reader.last,
               epoch: event.reader.epoch ?? "",
               resume: null,
             },

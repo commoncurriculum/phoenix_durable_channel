@@ -315,26 +315,6 @@ test("a phoenix.js client, which joins without phx_durable, gets a plain channel
   ])
 })
 
-test("a live read past the stream's last number ends on a message from another epoch, and delivers it", async () => {
-  const socket = openSocket("/socket", fast)
-  socket.connect()
-  const room = socket.channel(durableTopic("asks"))
-  await join(room)
-  const name = durableTopic("afresh ahead")
-  const reads = async () =>
-    ((await answer(room.push("counts", { topic: name }))).response as { reads: number }).reads
-  const channel = socket.channel(name, { stream: "slow" }, { after: 3 })
-  const seen = updates(channel)
-  await join(channel)
-  await expect.poll(reads).toBe(1)
-  await new Promise((resolve) => setTimeout(resolve, 500))
-
-  await answer(channel.push("reset"))
-  await answer(channel.push("publish", { body: "other 1" }))
-  await waitFor(() => seen.length === 1)
-  expect(seen).toEqual(["other 1"])
-})
-
 test("a push in another epoch whose number is next in line ends the read, and what that epoch kept before it is delivered", async () => {
   const socket = openSocket("/socket", fast)
   socket.connect()
@@ -351,36 +331,10 @@ test("a push in another epoch whose number is next in line ends the read, and wh
   expect(seen).toEqual(["1", "other 1", "other 2"])
 })
 
-test("a live message at or before an `after` beyond the stream's last number is ignored, costs no read, and the next one is delivered", async () => {
-  const socket = openSocket("/socket", fast)
-  socket.connect()
-  const room = socket.channel(durableTopic("asks"))
-  await join(room)
-  const name = durableTopic("ahead")
-  const reads = async () =>
-    ((await answer(room.push("counts", { topic: name }))).response as { reads: number }).reads
-  const channel = socket.channel(name, { stream: "slow" }, { after: 3 })
-  const seen = updates(channel)
-  await join(channel)
-  await expect.poll(reads).toBe(1)
-  await new Promise((resolve) => setTimeout(resolve, 500))
-
-  const publisher = socket.channel(topic("publisher"))
-  await join(publisher)
-  await answer(publisher.push("publish_to", { topic: name, bodies: ["1", "2", "3", "4"] }))
-  await waitFor(() => seen.length === 1)
-  expect(seen).toEqual(["4"])
-  expect(await reads()).toBe(1)
-})
-
-test("an `after` that is not a whole number of 0 or more is refused when the channel is made; a read the server refuses is logged and asked again", async () => {
+test("a read the server refuses is logged and asked again", async () => {
   const logs: Array<string> = []
   const socket = openSocket("/socket", { ...fast, logger: (_kind, message) => logs.push(message) })
   socket.connect()
-  for (const after of [-1, 1.5, Number.NaN])
-    expect(() => socket.channel(durableTopic("after"), {}, { after })).toThrow(
-      `after ${after}, which is not a whole number of 0 or more`,
-    )
 
   const name = durableTopic("unreadable")
   const channel = socket.channel(name, { stream: "unreadable" })

@@ -29,7 +29,6 @@ export interface ChannelSocket {
 
 export interface ChannelOptions {
   readers?: Record<string, ReaderFactory>
-  after?: number
 }
 
 export interface ChannelEvent {
@@ -104,10 +103,6 @@ export class Channel<S extends ChannelSchema = ChannelSchema> {
     readonly socket: ChannelSocket,
     options: ChannelOptions = {},
   ) {
-    if (options.after !== undefined && !(Number.isInteger(options.after) && options.after >= 0))
-      throw new Error(
-        `tried to read '${topic}' after ${options.after}, which is not a whole number of 0 or more`,
-      )
     this.params = typeof params === "function" ? params : () => params
     this.options = options
     this.status = createReactive<{ state: ChannelState }>({ state: "closed" })
@@ -316,7 +311,6 @@ export class Channel<S extends ChannelSchema = ChannelSchema> {
         trigger: (event, payload, ref, joinRef) => this.trigger(event, payload, ref, joinRef),
         emit: (event, payload) => this.emit(event, payload),
       },
-      this.options.after,
       this.options.readers,
     )
   }

@@ -292,7 +292,7 @@ channel.on("new_msg", ({ body }) => {})
 
 `push.cancel()` drops a push that was never sent: it never goes, is never answered, and its `status.state` is `"cancelled"`. A push already sent stays as it is, since the server may have run it. A push its channel's leave or close ends is answered `"timeout"`, as in Phoenix, and its `status.state` is `"closed"`.
 
-New channel options, the third argument of `socket.channel`: `after` (the number of the last server message the app already has, a whole number of 0 or more, or `socket.channel` throws; without it the channel receives what is appended after its first join) and `readers` (below).
+A channel receives what is appended after its first join. A new channel option, the third argument of `socket.channel`, is `readers` (below).
 
 ## Effect
 
@@ -360,7 +360,7 @@ On the wire, a durable message's number is a sixth element of the V2 frame, `[jo
 
 **The server's durable messages:**
 
-- They go to the stream. Right after a durable join, once the topic's earlier process is gone, the server pushes `phx_reader`: where to read them, and `last`, the stream's last number then. A client with no `after` starts after `last`, so nothing durable after its join is missed however late its read opens.
+- They go to the stream. Right after a durable join, once the topic's earlier process is gone, the server pushes `phx_reader`: where to read them, and `last`, the stream's last number then. The client starts after `last`, so nothing durable after its join is missed however late its read opens.
 - A read through the channel pauses while the channel is not joined and starts again after the rejoin, so a read never waits in the socket's buffer. A read from the store's own protocol goes on regardless.
 - A message the store no longer has is skipped: the client delivers the next one it has, logs `<topic> skipped durable messages <from> to <to>, which the store no longer has` through the socket's `logger`, and triggers `phx_skipped` on the channel with `{after, next}`: the numbers after `after` and before `next` are gone, and `next` may not exist yet, so `channel.on("phx_skipped", ...)` can reload what the app shows.
 - A join answered `ok` without `phx_durable: true`, as a server without this library answers, makes the channel a plain Phoenix channel until its next join.
