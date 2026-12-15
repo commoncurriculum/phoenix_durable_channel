@@ -75,7 +75,7 @@ export const outboxMachine = setup({
       states: {
         ready: {
           entry: "requeue",
-          initial: "checking",
+          initial: "idle",
           on: {
             TAKEN: {
               actions: [
@@ -90,26 +90,8 @@ export const outboxMachine = setup({
             NOT_TAKEN: { target: "backingOff", actions: "rebuffer" },
           },
           states: {
-            checking: {
-              always: [{ guard: "hasQueued", target: "sending" }, { target: "idle" }],
-            },
-            idle: {
-              on: {
-                ENQUEUE: {
-                  target: "sending",
-                  actions: { type: "append", params: ({ event }) => event.id },
-                },
-              },
-            },
-            sending: {
-              entry: "sendNext",
-              on: {
-                SENT: [
-                  { guard: "hasQueued", target: "sending", reenter: true },
-                  { target: "idle" },
-                ],
-              },
-            },
+            idle: { always: { guard: "hasQueued", target: "sending" } },
+            sending: { entry: "sendNext", on: { SENT: "idle" } },
           },
         },
         backingOff: {
