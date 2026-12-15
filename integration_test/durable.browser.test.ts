@@ -1,3 +1,4 @@
+import { effect } from "@supergrain/kernel"
 import { describe, expect, test } from "vitest"
 import { LongPoll } from "../assets/js/phoenix_durable_channel/longpoll"
 import { Serializer } from "../assets/js/phoenix_durable_channel/serializer"
@@ -486,6 +487,28 @@ test("push.cancel() drops a durable push never sent, which is never answered, an
   await waitFor(() => seen.length === 1)
   expect(seen).toEqual(["after"])
   expect(answers).toEqual([])
+})
+
+test("a durable push made and cancelled while the outbox backs off after a refusal is dropped, and the rest are numbered in order", async () => {
+  const socket = openSocket("/socket", fast)
+  socket.connect()
+  const channel = socket.channel(durableTopic("cancel_busy"), {})
+  await join(channel)
+
+  const busy = channel.push("action", { body: "busy_once" })
+  let cancelled: ReturnType<typeof channel.push> | null = null
+  const stop = effect(() => {
+    if (busy.status.state !== "buffered" || cancelled !== null) return
+    cancelled = channel.push("action", { body: "cancelled" })
+    cancelled.cancel()
+  })
+  const after = channel.push("action", { body: "after" })
+  expect(await Promise.all([answer(busy), answer(after)])).toEqual([
+    { status: "ok", response: { body: "busy_once" } },
+    { status: "ok", response: { body: "after" } },
+  ])
+  stop()
+  expect(cancelled!.status.state).toBe("cancelled")
 })
 
 test("pushes held across a deploy rollback to a plain channel time out if unanswered", async () => {
