@@ -458,6 +458,36 @@ test("durable pushes made while disconnected wait past their timeout and succeed
   })
 })
 
+test("push.cancel() drops a durable push never sent, which is never answered, and leaves a sent one alone", async () => {
+  const socket = openSocket("/socket", { reconnectAfterMs: () => 150, rejoinAfterMs: () => 10 })
+  socket.connect()
+  const channel = socket.channel(durableTopic("cancel"), {})
+  const seen = updates(channel)
+  await join(channel)
+
+  const sent = channel.push("action", { body: "sent" })
+  sent.cancel()
+  expect(await answer(sent)).toEqual({ status: "ok", response: { body: "sent" } })
+
+  channel.push("kill_transport")
+  await waitFor(() => channel.state !== "joined")
+  const cancelled = channel.push("publish", { body: "cancelled" })
+  const answers: Array<string> = []
+  cancelled
+    .receive("ok", () => answers.push("ok"))
+    .receive("timeout", () => answers.push("timeout"))
+  cancelled.cancel()
+  expect(cancelled.status.state).toBe("cancelled")
+  await waitFor(() => channel.state === "joined")
+  expect(await answer(channel.push("publish", { body: "after" }))).toEqual({
+    status: "ok",
+    response: {},
+  })
+  await waitFor(() => seen.length === 1)
+  expect(seen).toEqual(["after"])
+  expect(answers).toEqual([])
+})
+
 test("pushes held across a deploy rollback to a plain channel time out if unanswered", async () => {
   let deploy = "durable"
   const socket = openSocket("/socket", {

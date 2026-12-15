@@ -118,7 +118,7 @@ check DurableMessages "  MaxPush = 2
   MaxFaults = 1
   MaxStops = 0" <<'EOF'
 noReplace OneRunsAtATime INVARIANT
-dropSent DroppedNeverRuns INVARIANT
+cancelSent CancelledNeverRuns INVARIANT
 noOrderCheck HandledInOrder INVARIANT
 retryAdvances HandledInOrder INVARIANT
 retryIsAnswer OnlyTakenAreAnswered INVARIANT

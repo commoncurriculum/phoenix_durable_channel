@@ -2,15 +2,17 @@ import { assign, emit, setup } from "xstate"
 import { sleep, type Data } from "../actors"
 
 export type ReplyStatus = "ok" | "error" | "timeout"
-export type PushState = "buffered" | "sent" | ReplyStatus
+export type PushState = "buffered" | "sent" | ReplyStatus | "cancelled"
 
 type PushEvent =
   | { type: "SEND"; ref: string; durable: boolean }
+  | { type: "CANCEL" }
   | { type: "REPLY"; status: string; response: unknown }
   | { type: "CONNECTION_LOST" }
   | { type: "CHANNEL_CLOSED" }
 
-export type PushEmitted = { type: "finished"; status: ReplyStatus; response: unknown }
+export type PushEmitted =
+  { type: "finished"; status: ReplyStatus; response: unknown } | { type: "cancelled" }
 
 const keepResponse = {
   type: "keepResponse",
@@ -42,6 +44,7 @@ export const pushMachine = setup({
   actors: { sleep },
   guards: {
     isDurable: ({ context }) => context.durable,
+    neverSent: ({ context }) => !context.everSent,
     isOk: ({ event }) => event.type === "REPLY" && event.status === "ok",
   },
   actions: {
@@ -75,6 +78,7 @@ export const pushMachine = setup({
       },
       on: {
         SEND: { target: "sent", actions: sent },
+        CANCEL: { guard: "neverSent", target: "cancelled" },
       },
     },
     sent: {
@@ -95,5 +99,6 @@ export const pushMachine = setup({
     ok: { type: "final", tags: "ok", entry: { type: "finish", params: "ok" } },
     error: { type: "final", tags: "error", entry: { type: "finish", params: "error" } },
     timeout: { type: "final", tags: "timeout", entry: { type: "finish", params: "timeout" } },
+    cancelled: { type: "final", tags: "cancelled", entry: emit({ type: "cancelled" as const }) },
   },
 })

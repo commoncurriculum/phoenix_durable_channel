@@ -32,11 +32,11 @@ VARIABLES
     handled,
     faults,
     stops,
-    dropped
+    cancelled
 
 clientVars == <<connection, open, gens, joinGen, channel, backingOff, wave, held, taken, answers, pushes>>
 serverVars == <<chan, proc, registered, lock>>
-historyVars == <<handled, faults, stops, dropped>>
+historyVars == <<handled, faults, stops, cancelled>>
 vars == <<clientVars, toServer, toClient, serverOpen, serverVars, historyVars>>
 
 NoProcess == [state |-> "none", conn |-> 0, next |-> 1, mailbox |-> <<>>]
@@ -63,7 +63,7 @@ Init ==
     /\ handled = <<>>
     /\ faults = 0
     /\ stops = 0
-    /\ dropped = {}
+    /\ cancelled = {}
 
 Range(s) == {s[i] : i \in DOMAIN s}
 
@@ -195,11 +195,11 @@ AppPushes ==
     /\ UNCHANGED <<connection, open, gens, joinGen, channel, backingOff, wave, taken, toClient,
                    serverOpen, serverVars, historyVars>>
 
-AppDropsUnsent ==
+AppCancelsUnsent ==
     /\ \E i \in DOMAIN held :
-          /\ held[i].fresh \/ Broken = "dropSent"
+          /\ held[i].fresh \/ Broken = "cancelSent"
           /\ held' = Without(held, i)
-          /\ dropped' = dropped \cup {held[i].id}
+          /\ cancelled' = cancelled \cup {held[i].id}
     /\ UNCHANGED <<connection, open, gens, joinGen, channel, backingOff, wave, taken, answers,
                    pushes, toServer, toClient, serverOpen, serverVars, handled, faults, stops>>
 
@@ -225,7 +225,7 @@ AppLeaves ==
        ELSE /\ Closes
             /\ UNCHANGED toServer
     /\ UNCHANGED <<connection, open, gens, joinGen, wave, taken, pushes, toClient, serverOpen,
-                   serverVars, handled, faults, dropped>>
+                   serverVars, handled, faults, cancelled>>
 
 LeaveTimesOut ==
     /\ channel = "leaving"
@@ -278,7 +278,7 @@ ServerRefusesJoin(c) ==
              ELSE /\ proc' = Stopped(proc, d)
                   /\ toClient' = [toClient EXCEPT ![c] = @ \o <<[k |-> "close", g |-> d], [k |-> "joinRefused", g |-> g]>>]
                   /\ lock' = IF lock = d THEN 0 ELSE lock
-    /\ UNCHANGED <<clientVars, serverOpen, registered, handled, faults, dropped>>
+    /\ UNCHANGED <<clientVars, serverOpen, registered, handled, faults, cancelled>>
 
 ServerRoutes(c) ==
     /\ serverOpen[c]
@@ -331,7 +331,7 @@ ReplaceKills(g) ==
        IN /\ proc' = Stopped(proc, r)
           /\ toClient' = [toClient EXCEPT ![c] = @ \o Notices(r, c, <<"error">>)]
           /\ chan' = Unchannelled(r, c)
-    /\ UNCHANGED <<clientVars, toServer, serverOpen, registered, lock, handled, stops, dropped>>
+    /\ UNCHANGED <<clientVars, toServer, serverOpen, registered, lock, handled, stops, cancelled>>
 
 ServerTakes(g) ==
     /\ proc[g].state = "live"
@@ -349,15 +349,15 @@ ServerTakes(g) ==
                                                               ELSE <<>>)
                                                          \o Notices(g, c, <<"close">>)]
                  /\ chan' = Unchannelled(g, c)
-                 /\ UNCHANGED <<handled, faults, stops, dropped>>
+                 /\ UNCHANGED <<handled, faults, stops, cancelled>>
             [] m.k = "closed" ->
                  /\ proc' = Stopped(p, g)
-                 /\ UNCHANGED <<toClient, chan, handled, faults, stops, dropped>>
+                 /\ UNCHANGED <<toClient, chan, handled, faults, stops, cancelled>>
             [] m.k = "leave" ->
                  /\ proc' = Stopped(p, g)
                  /\ toClient' = [toClient EXCEPT ![c] = @ \o Notices(g, c, <<"close">>)]
                  /\ chan' = Unchannelled(g, c)
-                 /\ UNCHANGED <<handled, faults, stops, dropped>>
+                 /\ UNCHANGED <<handled, faults, stops, cancelled>>
             [] m.k = "push" /\ (m.num = next \/ Broken = "noOrderCheck") ->
                  \/ \E status \in {"ok", "error"}, stop \in {"no", "close", "error"} :
                        /\ stops' = stops + IF stop = "no" THEN 0 ELSE 1
@@ -370,16 +370,16 @@ ServerTakes(g) ==
                           ELSE /\ proc' = Stopped(p, g)
                                /\ toClient' = [toClient EXCEPT ![c] = @ \o reply(status) \o Notices(g, c, <<stop>>)]
                                /\ chan' = Unchannelled(g, c)
-                       /\ UNCHANGED <<faults, dropped>>
+                       /\ UNCHANGED <<faults, cancelled>>
                  \/ /\ faults < MaxFaults
                     /\ faults' = faults + 1
                     /\ proc' = IF Broken = "retryAdvances" THEN [p EXCEPT ![g].next = next + 1] ELSE p
                     /\ toClient' = [toClient EXCEPT ![c] = @ \o reply("notTaken")]
-                    /\ UNCHANGED <<chan, handled, stops, dropped>>
+                    /\ UNCHANGED <<chan, handled, stops, cancelled>>
             [] m.k = "push" ->
                  /\ proc' = p
                  /\ toClient' = [toClient EXCEPT ![c] = @ \o reply("notTaken")]
-                 /\ UNCHANGED <<chan, handled, faults, stops, dropped>>
+                 /\ UNCHANGED <<chan, handled, faults, stops, cancelled>>
     /\ UNCHANGED <<clientVars, toServer, serverOpen, registered, lock>>
 
 ServerNoticesClose(c) ==
@@ -408,7 +408,7 @@ ClientDisconnects ==
        THEN Closes
        ELSE UNCHANGED <<channel, backingOff, held, answers>>
     /\ UNCHANGED <<connection, gens, joinGen, wave, taken, pushes, toServer, serverOpen, serverVars,
-                   handled, stops, dropped>>
+                   handled, stops, cancelled>>
 
 JoinTimesOut ==
     /\ faults < MaxFaults
@@ -419,7 +419,7 @@ JoinTimesOut ==
     /\ held' = Rebuffered
     /\ toServer' = [toServer EXCEPT ![connection] = Append(@, [k |-> "leave", g |-> joinGen])]
     /\ UNCHANGED <<connection, open, gens, joinGen, wave, taken, answers, pushes, toClient,
-                   serverOpen, serverVars, handled, stops, dropped>>
+                   serverOpen, serverVars, handled, stops, cancelled>>
 
 ProcessCrashes(g) ==
     /\ faults < MaxFaults
@@ -430,7 +430,7 @@ ProcessCrashes(g) ==
           /\ toClient' = [toClient EXCEPT ![c] = @ \o Notices(g, c, <<"error">>)]
           /\ chan' = Unchannelled(g, c)
           /\ lock' = IF lock = g THEN 0 ELSE lock
-    /\ UNCHANGED <<clientVars, toServer, serverOpen, registered, handled, stops, dropped>>
+    /\ UNCHANGED <<clientVars, toServer, serverOpen, registered, handled, stops, cancelled>>
 
 ---------------------------------------------------------------------------
 
@@ -444,7 +444,7 @@ Faults ==
     \/ ClientDisconnects \/ JoinTimesOut
     \/ \E g \in Joins : ProcessCrashes(g) \/ ReplaceKills(g)
 
-Next == Progress \/ Faults \/ AppPushes \/ AppDropsUnsent \/ AppLeaves \/ \E c \in Connections : ServerRefusesJoin(c)
+Next == Progress \/ Faults \/ AppPushes \/ AppCancelsUnsent \/ AppLeaves \/ \E c \in Connections : ServerRefusesJoin(c)
 
 Fairness ==
     /\ WF_vars(ClientOpensChannel) /\ WF_vars(ClientConnects) /\ WF_vars(ClientJoins)
@@ -464,10 +464,10 @@ RanBefore(i) == {handled[j].id : j \in 1..(i - 1)}
 HandledInOrder ==
     \A i \in DOMAIN handled :
         \/ handled[i].id \in RanBefore(i)
-        \/ /\ handled[i].id \notin dropped
-           /\ \A k \in Ids \ (RanBefore(i) \cup dropped) : handled[i].id <= k
+        \/ /\ handled[i].id \notin cancelled
+           /\ \A k \in Ids \ (RanBefore(i) \cup cancelled) : handled[i].id <= k
 
-DroppedNeverRuns == \A i \in DOMAIN handled : handled[i].id \notin dropped
+CancelledNeverRuns == \A i \in DOMAIN handled : handled[i].id \notin cancelled
 
 OneRunsAtATime == Cardinality({g \in Joins : proc[g].state = "live"}) <= 1
 

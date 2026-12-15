@@ -1,13 +1,13 @@
 import { Effect, Fiber, Option } from "effect"
 import { expect, expectTypeOf, test } from "vitest"
 import {
-  Channel,
   ChannelClosed,
   JoinError,
   JoinTimeout,
   PushError,
   PushTimeout,
   Socket,
+  type Channel,
 } from "../assets/js/phoenix_durable_channel/effect"
 import { durableTopic, fast, phoenixUrl, topic, waitFor } from "./support/helpers"
 

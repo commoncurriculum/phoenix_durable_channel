@@ -292,7 +292,7 @@ channel
 channel.on("new_msg", ({ body }) => {})
 ```
 
-`push.cancel()` drops a push that was never sent, so it never goes; a push already sent stays, since the server may have run it.
+`push.cancel()` drops a push that was never sent: it never goes, is never answered, and its `status.state` is `"cancelled"`. A push already sent stays as it is, since the server may have run it.
 
 New channel options, the third argument of `socket.channel`: `after` (the number of the last server message the app already has, a whole number of 0 or more, or `socket.channel` throws; without it the channel receives what is appended after its first join) and `readers` (below).
 

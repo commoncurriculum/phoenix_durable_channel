@@ -100,7 +100,9 @@ export class Socket<R extends SocketSchema = SocketSchema> {
   }
 }
 
-export class Channel<S extends ChannelSchema = ChannelSchema> {
+export type { Channel }
+
+class Channel<S extends ChannelSchema = ChannelSchema> {
   constructor(private readonly channel: PhoenixChannel<S>) {}
 
   get topic(): string {
