@@ -1,4 +1,4 @@
-import { Data, Effect, type Scope } from "effect"
+import { Cause, Data, Effect, type Scope } from "effect"
 import type {
   Channel as PhoenixChannel,
   ChannelSchema,
@@ -16,26 +16,9 @@ import {
   type TopicOf,
 } from "./socket"
 
-export class PushError<E = unknown> extends Data.TaggedError("PushError")<{
-  readonly topic: string
-  readonly event: string
-  readonly error: E
-}> {}
-
-export class PushTimeout extends Data.TaggedError("PushTimeout")<{
-  readonly topic: string
-  readonly event: string
-}> {}
-
 export class ChannelClosed extends Data.TaggedError("ChannelClosed")<{
   readonly topic: string
 }> {}
-
-declare const joined: unique symbol
-
-export type Joined<S extends ChannelSchema = ChannelSchema> = PhoenixChannel<S> & {
-  readonly [joined]: true
-}
 
 const ended = (channel: PhoenixChannel): boolean => channel.actor.getSnapshot().status === "done"
 
@@ -76,11 +59,11 @@ export const Channel = {
   join: <S extends ChannelSchema>(
     channel: PhoenixChannel<S>,
     timeout?: number,
-  ): Effect.Effect<Joined<S>, ChannelClosed> =>
+  ): Effect.Effect<PhoenixChannel<S>, ChannelClosed> =>
     Effect.async((resume) => {
       const { topic } = channel
       if (ended(channel)) return resume(Effect.fail(new ChannelClosed({ topic })))
-      if (channel.status.state === "joined") return resume(Effect.succeed(channel as Joined<S>))
+      if (channel.status.state === "joined") return resume(Effect.succeed(channel))
       const stop = () => {
         answering.unsubscribe()
         channel.off(CHANNEL_EVENTS.close, closing)
@@ -88,7 +71,7 @@ export const Channel = {
       const answering = channel.actor.on("answerJoin", ({ status }) => {
         if (status !== "ok") return
         stop()
-        resume(Effect.succeed(channel as Joined<S>))
+        resume(Effect.succeed(channel))
       })
       const closing = channel.onClose(() => {
         stop()
@@ -99,28 +82,16 @@ export const Channel = {
     }),
 
   push: <S extends ChannelSchema, E extends EventName<S>>(
-    channel: Joined<S>,
+    channel: PhoenixChannel<S>,
     event: E,
     ...args: Optional<S["events"][E]["params"], [timeout: number]>
-  ): Effect.Effect<
-    S["events"][E]["result"],
-    PushError<Failure<S["events"][E]>> | PushTimeout | ChannelClosed
-  > =>
+  ): Effect.Effect<S["events"][E]["result"], Failure<S["events"][E]> | Cause.TimeoutException> =>
     Effect.async((resume) => {
-      const { topic } = channel
       const push = channel.push(event, ...args)
       push
         .receive("ok", (result) => resume(Effect.succeed(result)))
-        .receive("error", (error) => resume(Effect.fail(new PushError({ topic, event, error }))))
-        .receive("timeout", () =>
-          resume(
-            Effect.fail(
-              push.status.state === "closed"
-                ? new ChannelClosed({ topic })
-                : new PushTimeout({ topic, event }),
-            ),
-          ),
-        )
+        .receive("error", (error) => resume(Effect.fail(error)))
+        .receive("timeout", () => resume(Effect.fail(new Cause.TimeoutException())))
       return Effect.sync(() => push.cancel())
     }),
 }
