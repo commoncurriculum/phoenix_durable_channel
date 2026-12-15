@@ -12,11 +12,11 @@ importers:
   .:
     dependencies:
       '@supergrain/activity':
-        specifier: ^1.0.4
-        version: 1.0.4(arktype@2.2.9)
+        specifier: ^2.0.0
+        version: 2.0.0(arktype@2.2.9)
       '@supergrain/kernel':
-        specifier: ^7.3.1
-        version: 7.5.0(arktype@2.2.9)
+        specifier: ^8.0.0
+        version: 8.0.0(arktype@2.2.9)
       effect:
         specifier: ^3.21.4
         version: 3.22.4
@@ -1643,11 +1643,11 @@ packages:
   '@standard-schema/spec@1.1.0':
     resolution: {integrity: sha512-l2aFy5jALhniG5HgqrD6jXLi/rUWrKvqN/qJx6yoJsgKhblVd+iqqU4RCXavm/jPityDo5TCvKMnpjKnOriy0w==}
 
-  '@supergrain/activity@1.0.4':
-    resolution: {integrity: sha512-NdL8m44wtHj7TKyFwjzsCKovIBh8t24hQ4JohlmCqVYeNdY0/Ln9U6U9xAFIwonMvFHV05VQ3gOw9mcricqnkA==}
+  '@supergrain/activity@2.0.0':
+    resolution: {integrity: sha512-8eUpylO3JndrKobtUye7viEnvczUnIlrJuZDuBAwI7J2Byg2QlI3zD+n2TB564u1URTG3wvDVWHZx2U3GieNyA==}
 
-  '@supergrain/kernel@7.5.0':
-    resolution: {integrity: sha512-kBUSM05KixkB9W1SSa3oQQ5uo3Ggn4UYN8yWzWKdLWKhULu+grDezk5oyurzuNQL9AjcXsg0TE5E5TwkXk0cFQ==}
+  '@supergrain/kernel@8.0.0':
+    resolution: {integrity: sha512-MxyTrI5YkSQdTpZNamqNvVkhcVApFovHY6LuBglUUrJyluuB9nHn3bBMkXDa71k8cExtKBKWkA1qZoTu2TGOvQ==}
     peerDependencies:
       arktype: '>=2.0.0'
       react: ^18.2.0 || ^19.0.0
@@ -5016,15 +5016,15 @@ snapshots:
 
   '@standard-schema/spec@1.1.0': {}
 
-  '@supergrain/activity@1.0.4(arktype@2.2.9)':
+  '@supergrain/activity@2.0.0(arktype@2.2.9)':
     dependencies:
-      '@supergrain/kernel': 7.5.0(arktype@2.2.9)
+      '@supergrain/kernel': 8.0.0(arktype@2.2.9)
       xstate: 5.33.3
     transitivePeerDependencies:
       - arktype
       - react
 
-  '@supergrain/kernel@7.5.0(arktype@2.2.9)':
+  '@supergrain/kernel@8.0.0(arktype@2.2.9)':
     dependencies:
       alien-signals: 3.2.1
     optionalDependencies:

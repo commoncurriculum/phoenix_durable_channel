@@ -22,8 +22,8 @@
     "format": "prettier --write ."
   },
   "dependencies": {
-    "@supergrain/activity": "^1.0.4",
-    "@supergrain/kernel": "^7.3.1",
+    "@supergrain/activity": "^2.0.0",
+    "@supergrain/kernel": "^8.0.0",
     "effect": "^3.21.4",
     "xstate": "^5.33.3"
   },
