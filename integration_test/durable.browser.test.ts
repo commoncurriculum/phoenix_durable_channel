@@ -572,8 +572,17 @@ test("a not_taken push backs off the channel once under jitter and resends all h
   ])
 })
 
-test("a held push cancelled by a callback while the rejoin sends an earlier one is dropped, and the rest are answered in order", async () => {
-  const socket = openSocket("/socket", { reconnectAfterMs: () => 300, rejoinAfterMs: () => 10 })
+test("a held push cancelled by a callback while the rejoin sends an earlier one is dropped, and the rest are numbered in order", async () => {
+  const sent: Array<{ body: string; number: number | undefined }> = []
+  const socket = openSocket("/socket", {
+    reconnectAfterMs: () => 300,
+    rejoinAfterMs: () => 10,
+    encode: (message, callback) => {
+      if (message.event === "action")
+        sent.push({ body: (message.payload as { body: string }).body, number: message.number })
+      Serializer.encode(message, callback)
+    },
+  })
   socket.connect()
   const channel = socket.channel(durableTopic("cancel_in_flush"), {})
   await join(channel)
@@ -596,6 +605,11 @@ test("a held push cancelled by a callback while the rejoin sends an earlier one 
     status: "ok",
     response: { body: "after" },
   })
+  expect(sent).toEqual([
+    { body: "first", number: 1 },
+    { body: "last", number: 2 },
+    { body: "after", number: 3 },
+  ])
 })
 
 test("a ref-less phx_reply frame from the server is ignored without answering or dropping durable pushes", async () => {

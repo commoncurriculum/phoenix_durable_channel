@@ -5,6 +5,7 @@ export type OutboxEvent =
   | { type: "JOINED" }
   | { type: "LOST" }
   | { type: "ENQUEUE"; id: number }
+  | { type: "SENT" }
   | { type: "CANCEL"; id: number }
   | { type: "TAKEN"; id: number }
   | { type: "NOT_TAKEN" }
@@ -17,6 +18,7 @@ export type OutboxEmitted =
 
 type OutboxContext = Data<{
   held: ReadonlyArray<number>
+  sent: number
   taken: number
   tries: number
 }>
@@ -30,18 +32,19 @@ export const outboxMachine = setup({
   actors: { waitToRetry: backoff(Number) },
   actions: {
     append: assign(({ context }, id: number) => ({ held: [...context.held, id] })),
-    sendAll: enqueueActions(({ context, enqueue }) => {
-      for (const [index, id] of context.held.entries())
-        enqueue.emit({ type: "send", id, number: context.taken + 1 + index })
+    sendNext: enqueueActions(({ context, enqueue }) => {
+      const id = context.held[context.sent]
+      if (id === undefined) return
+      enqueue.assign({ sent: context.sent + 1 })
+      enqueue.emit({ type: "send", id, number: context.taken + context.sent + 1 })
     }),
-    sendOne: enqueueActions(({ context, enqueue }, id: number) => {
-      const held = [...context.held, id]
-      enqueue.assign({ held })
-      enqueue.emit({ type: "send", id, number: context.taken + held.length })
+    drop: assign(({ context }, id: number) => {
+      const index = context.held.indexOf(id)
+      return {
+        held: context.held.filter((held) => held !== id),
+        sent: index < context.sent ? context.sent - 1 : context.sent,
+      }
     }),
-    drop: assign(({ context }, id: number) => ({
-      held: context.held.filter((held) => held !== id),
-    })),
     rebuffer: enqueueActions(({ context, enqueue }) => {
       enqueue.emit({ type: "rebuffer" })
       enqueue.assign({ tries: context.tries + 1 })
@@ -49,7 +52,7 @@ export const outboxMachine = setup({
   },
 }).createMachine({
   id: "outbox",
-  context: { held: [], taken: 0, tries: 0 },
+  context: { held: [], sent: 0, taken: 0, tries: 0 },
   initial: "away",
   on: {
     STOP: ".stopped",
@@ -67,9 +70,10 @@ export const outboxMachine = setup({
       on: { LOST: { target: "away", actions: [assign({ tries: 0 }), emit({ type: "rebuffer" })] } },
       states: {
         ready: {
-          entry: "sendAll",
+          entry: [assign({ sent: 0 }), "sendNext"],
           on: {
-            ENQUEUE: { actions: { type: "sendOne", params: ({ event }) => event.id } },
+            ENQUEUE: { actions: [{ type: "append", params: ({ event }) => event.id }, "sendNext"] },
+            SENT: { actions: "sendNext" },
             TAKEN: {
               actions: [
                 { type: "drop", params: ({ event }) => event.id },
