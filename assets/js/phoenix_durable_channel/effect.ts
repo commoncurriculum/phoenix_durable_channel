@@ -42,6 +42,9 @@ export class ChannelClosed extends Data.TaggedError("ChannelClosed")<{
   readonly topic: string
 }> {}
 
+type JoinFailure<S extends ChannelSchema> =
+  JoinError<Failure<S["join"]>> | JoinTimeout | ChannelClosed
+
 const leave = (channel: PhoenixChannel): Effect.Effect<void> =>
   Effect.async<void>((resume) => {
     channel
@@ -74,23 +77,17 @@ export class Socket<R extends SocketSchema = SocketSchema> {
   join<T extends TopicOf<R>>(
     topic: T,
     ...args: JoinArgs<ChannelFor<R, T>>
-  ): Effect.Effect<
-    Channel<ChannelFor<R, T>>,
-    JoinError<Failure<ChannelFor<R, T>["join"]>> | JoinTimeout | ChannelClosed,
-    Scope.Scope
-  > {
-    type Answer = Exit.Exit<
-      Channel<ChannelFor<R, T>>,
-      JoinError<Failure<ChannelFor<R, T>["join"]>> | JoinTimeout | ChannelClosed
-    >
+  ): Effect.Effect<Channel<ChannelFor<R, T>>, JoinFailure<ChannelFor<R, T>>, Scope.Scope> {
     return Effect.acquireRelease(
       Effect.sync(() => {
         const channel = this.socket.channel(topic, ...args)
         const answer = Deferred.unsafeMake<
           Channel<ChannelFor<R, T>>,
-          JoinError<Failure<ChannelFor<R, T>["join"]>> | JoinTimeout | ChannelClosed
+          JoinFailure<ChannelFor<R, T>>
         >(FiberId.none)
-        const settle = (exit: Answer) => {
+        const settle = (
+          exit: Exit.Exit<Channel<ChannelFor<R, T>>, JoinFailure<ChannelFor<R, T>>>,
+        ) => {
           channel.off(CHANNEL_EVENTS.close, closing)
           Deferred.unsafeDone(answer, exit)
         }
