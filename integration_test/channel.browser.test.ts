@@ -43,7 +43,10 @@ test("joins, pushes and receives over a real Phoenix server", async () => {
   const late: Array<unknown> = []
   early.receive("ok", (response) => late.push(response)).receive("error", () => late.push("never"))
   joinPush.receive("ok", (response) => late.push(response))
-  expect(late).toEqual([{ early: true }, { joins: 1, params: { hello: "world", phx_durable: true } }])
+  expect(late).toEqual([
+    { early: true },
+    { joins: 1, params: { hello: "world", phx_durable: true } },
+  ])
 
   expect(await answer(channel.push("echo", { a: 1 }))).toEqual({
     status: "ok",
@@ -256,4 +259,18 @@ test("a newer channel object for a topic closes the older one", async () => {
   await join(newer)
   expect((await answer(older.leave())).status).toBe("ok")
   expect(socket.channels).toEqual([newer])
+})
+
+test("a leave cut short by a newer channel object for the topic is answered", async () => {
+  const socket = openSocket()
+  socket.connect()
+  const room = topic("duplicate_leaving")
+  const older = socket.channel(room)
+  await join(older)
+  const leave = older.leave()
+  expect(older.state).toBe("leaving")
+  const newer = socket.channel(room)
+  expect((await answer(leave)).status).toBe("ok")
+  expect(older.state).toBe("closed")
+  await join(newer)
 })

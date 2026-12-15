@@ -96,12 +96,12 @@ children = [MyApp.Repo, PhoenixDurableChannel.Stream.configured(), MyAppWeb.Endp
 
 `use PhoenixDurableChannel.Channel` reads it too, unless the channel names its own with `stream:`. Swapping stores is changing that line and giving the new store its config; nothing else in your app names a store.
 
-| Store                                         | Add to `deps`                                                                               | Starting it starts                                                                                              | `max_payload_bytes/0` | The client reads the server's messages              |
-| --------------------------------------------- | ------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- | --------------------- | --------------------------------------------------- |
+| Store                                         | Add to `deps`                                                                               | Starting it starts                       | `max_payload_bytes/0` | The client reads the server's messages              |
+| --------------------------------------------- | ------------------------------------------------------------------------------------------- | ---------------------------------------- | --------------------- | --------------------------------------------------- |
 | `PhoenixDurableChannel.Stream.Mongo`          | `mongodb_driver`                                                                            | a `Mongo` connection to its `url`, or none with a `repo`; it creates its indexes, and startup fails if it can't | 16 MiB less 64 KiB    | through the channel                                 |
-| `PhoenixDurableChannel.Stream.S2`             | `s2_client`                                                                                 | an `S2` client for the configured basin                                                                         | 1 MiB less 64 KiB     | straight from S2; Phoenix never carries them        |
-| `PhoenixDurableChannel.Stream.DurableStreams` | `req`, and a Durable Streams server such as `durable-streams-cloudflare` on Durable Objects | the cache of where each stream was read                                                                         | 1 MiB less 64 KiB     | straight from the Durable Streams server            |
-| `PhoenixDurableChannel.Stream.Memory`         | nothing                                                                                     | the store                                                                                                       | `:infinity`           | through the channel; one node only, lost on restart |
+| `PhoenixDurableChannel.Stream.S2`             | `s2_client`                                                                                 | an `S2` client for the configured basin  | 1 MiB less 64 KiB     | straight from S2; Phoenix never carries them        |
+| `PhoenixDurableChannel.Stream.DurableStreams` | `req`, and a Durable Streams server such as `durable-streams-cloudflare` on Durable Objects | the cache of where each stream was read  | 1 MiB less 64 KiB     | straight from the Durable Streams server            |
+| `PhoenixDurableChannel.Stream.Memory`         | nothing                                                                                     | the store                                | `:infinity`           | through the channel; one node only, lost on restart |
 
 `Memory` keeps the last `kept` messages of each topic (1000 by default) and forgets a topic no channel has once it goes `forget_after` milliseconds untouched (an hour by default), both set in its config.
 
@@ -377,12 +377,12 @@ One behaviour, `PhoenixDurableChannel.Stream`:
 - `reader/1` is how the client reads them, pushed after the join as `phx_reader`, so the client needs no configuration of its own.
 - `read_token/1`, optional, makes the token a store read with, which the channel puts in the reader only when the client needs one.
 
-| Store            | Where                                                                    | `phx_reader`                                          |
-| ---------------- | ------------------------------------------------------------------------ | ----------------------------------------------------- |
-| `Mongo`          | documents in one collection, unique on `{topic, number}`                 | `{type: "phoenix", last, epoch}`                      |
-| `S2`             | an S2 stream per topic                                                   | `{type: "s2", endpoint, basin, stream, token, last}`  |
-| `DurableStreams` | a Durable Streams stream per topic                                       | `{type: "durable-streams", url, token, last, offset}` |
-| `Memory`         | the node's memory; each node's own numbering (an epoch), lost on restart | `{type: "phoenix", last, epoch}`                      |
+| Store            | Where                                                                                               | `phx_reader`                                          |
+| ---------------- | --------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
+| `Mongo`          | documents in one collection, unique on `{topic, number}`                                            | `{type: "phoenix", last, epoch}`                      |
+| `S2`             | an S2 stream per topic                                                                              | `{type: "s2", endpoint, basin, stream, token, last}`  |
+| `DurableStreams` | a Durable Streams stream per topic                                                                  | `{type: "durable-streams", url, token, last, offset}` |
+| `Memory`         | the node's memory; each node's own numbering (an epoch), lost on restart                            | `{type: "phoenix", last, epoch}`                      |
 
 Every stream says how its messages reach the client with `delivery/0`. One that returns `:channel` also implements `PhoenixDurableChannel.Stream.ThroughChannel` (`epoch/1`), returns `%{type: "phoenix", last, epoch}` from `reader/1`, and is read through the channel, with its `read/3` and that reader. One that returns `:store` is read from the store's own protocol.
 

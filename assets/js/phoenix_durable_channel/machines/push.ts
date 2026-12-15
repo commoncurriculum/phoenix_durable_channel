@@ -33,7 +33,6 @@ export const pushMachine = setup({
       timeout: number
       durable: boolean
       ref: string | null
-      everSent: boolean
       response: unknown
     }>,
     input: {} as { timeout: number; durable: boolean },
@@ -44,12 +43,11 @@ export const pushMachine = setup({
   actors: { sleep },
   guards: {
     isDurable: ({ context }) => context.durable,
-    neverSent: ({ context }) => !context.everSent,
     isOk: ({ event }) => event.type === "REPLY" && event.status === "ok",
   },
   actions: {
     keepResponse: assign((_, response: unknown) => ({ response })),
-    sent: assign((_, params: { ref: string; durable: boolean }) => ({ ...params, everSent: true })),
+    sent: assign((_, params: { ref: string; durable: boolean }) => params),
     finish: emit(({ context }, status: ReplyStatus) => ({
       type: "finished" as const,
       status,
@@ -62,7 +60,6 @@ export const pushMachine = setup({
     timeout: input.timeout,
     durable: input.durable,
     ref: null,
-    everSent: false,
     response: undefined,
   }),
   initial: "buffered",
@@ -78,7 +75,11 @@ export const pushMachine = setup({
       },
       on: {
         SEND: { target: "sent", actions: sent },
-        CANCEL: { guard: "neverSent", target: "cancelled" },
+      },
+      initial: "unsent",
+      states: {
+        unsent: { on: { CANCEL: "#push.cancelled" } },
+        resending: {},
       },
     },
     sent: {
@@ -93,7 +94,10 @@ export const pushMachine = setup({
           { guard: "isOk", target: "ok", actions: keepResponse },
           { target: "error", actions: keepResponse },
         ],
-        CONNECTION_LOST: [{ guard: "isDurable", target: "buffered" }, { target: "timeout" }],
+        CONNECTION_LOST: [
+          { guard: "isDurable", target: "buffered.resending" },
+          { target: "timeout" },
+        ],
       },
     },
     ok: { type: "final", tags: "ok", entry: { type: "finish", params: "ok" } },

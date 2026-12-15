@@ -13,12 +13,10 @@ export type OutboxEvent =
 export type OutboxEmitted =
   | { type: "send"; id: number; number: number }
   | { type: "taken"; id: number }
-  | { type: "cancelled"; id: number }
   | { type: "rebuffer" }
 
 type OutboxContext = Data<{
   held: ReadonlyArray<number>
-  sent: number
   taken: number
   tries: number
 }>
@@ -30,19 +28,15 @@ export const outboxMachine = setup({
     emitted: {} as OutboxEmitted,
   },
   actors: { waitToRetry: backoff(Number) },
-  guards: {
-    neverSent: ({ context }, id: number) => context.held.indexOf(id) >= context.sent,
-  },
   actions: {
     append: assign(({ context }, id: number) => ({ held: [...context.held, id] })),
     sendAll: enqueueActions(({ context, enqueue }) => {
-      enqueue.assign({ sent: context.held.length })
       for (const [index, id] of context.held.entries())
         enqueue.emit({ type: "send", id, number: context.taken + 1 + index })
     }),
     sendOne: enqueueActions(({ context, enqueue }, id: number) => {
       const held = [...context.held, id]
-      enqueue.assign({ held, sent: held.length })
+      enqueue.assign({ held })
       enqueue.emit({ type: "send", id, number: context.taken + held.length })
     }),
     rebuffer: enqueueActions(({ context, enqueue }) => {
@@ -52,16 +46,14 @@ export const outboxMachine = setup({
   },
 }).createMachine({
   id: "outbox",
-  context: { held: [], sent: 0, taken: 0, tries: 0 },
+  context: { held: [], taken: 0, tries: 0 },
   initial: "away",
   on: {
     STOP: ".stopped",
     CANCEL: {
-      guard: { type: "neverSent", params: ({ event }) => event.id },
-      actions: enqueueActions(({ context, event, enqueue }) => {
-        enqueue.assign({ held: context.held.filter((id) => id !== event.id) })
-        enqueue.emit({ type: "cancelled", id: event.id })
-      }),
+      actions: assign(({ context, event }) => ({
+        held: context.held.filter((id) => id !== event.id),
+      })),
     },
   },
   states: {
@@ -83,7 +75,6 @@ export const outboxMachine = setup({
               actions: enqueueActions(({ context, event, enqueue }) => {
                 enqueue.assign({
                   held: context.held.filter((id) => id !== event.id),
-                  sent: context.sent - 1,
                   taken: context.taken + 1,
                   tries: 0,
                 })

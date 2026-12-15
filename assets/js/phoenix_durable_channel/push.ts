@@ -17,6 +17,7 @@ export class Push<Ok = unknown, Failure = unknown> extends Reply<Ok, Failure> {
     timeout: number,
     durable: boolean,
     onFinished: () => void,
+    onCancelled: () => void,
   ) {
     super()
     this.status = createReactive<{ state: PushState }>({ state: "buffered" })
@@ -27,8 +28,13 @@ export class Push<Ok = unknown, Failure = unknown> extends Reply<Ok, Failure> {
         this.status.state = tagged(snapshot, decodePushState)
       },
       (event) => {
-        onFinished()
-        if (event.type === "finished") this.answer(event.status, event.response)
+        switch (event.type) {
+          case "finished":
+            onFinished()
+            return this.answer(event.status, event.response)
+          case "cancelled":
+            return onCancelled()
+        }
       },
     )
   }

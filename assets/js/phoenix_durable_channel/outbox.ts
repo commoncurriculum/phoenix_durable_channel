@@ -24,7 +24,6 @@ export class Outbox {
           case "send":
             return this.send(this.pushes.get(event.id)!, event.number)
           case "taken":
-          case "cancelled":
             this.pushes.delete(event.id)
             return
           case "rebuffer":
@@ -42,7 +41,11 @@ export class Outbox {
   }
 
   cancel(push: Push): void {
-    for (const [id, held] of this.pushes) if (held === push) this.actor.send({ type: "CANCEL", id })
+    for (const [id, held] of this.pushes) {
+      if (held !== push) continue
+      this.pushes.delete(id)
+      this.actor.send({ type: "CANCEL", id })
+    }
   }
 
   joined(): void {

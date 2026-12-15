@@ -1,4 +1,4 @@
-import { Data, Effect, type Scope } from "effect"
+import { Data, Deferred, Effect, Exit, FiberId, type Scope } from "effect"
 import type {
   Channel as PhoenixChannel,
   ChannelSchema,
@@ -9,6 +9,7 @@ import type {
   Optional,
   Received,
 } from "./channel"
+import { CHANNEL_EVENTS } from "./constants"
 import {
   Socket as PhoenixSocket,
   type ChannelFor,
@@ -78,27 +79,34 @@ export class Socket<R extends SocketSchema = SocketSchema> {
     JoinError<Failure<ChannelFor<R, T>["join"]>> | JoinTimeout | ChannelClosed,
     Scope.Scope
   > {
+    type Answer = Exit.Exit<
+      Channel<ChannelFor<R, T>>,
+      JoinError<Failure<ChannelFor<R, T>["join"]>> | JoinTimeout | ChannelClosed
+    >
     return Effect.acquireRelease(
-      Effect.sync(() => this.socket.channel(topic, ...args)),
-      (channel) => leave(channel),
-    ).pipe(
-      Effect.flatMap((channel) => {
-        const answered = Effect.async<
+      Effect.sync(() => {
+        const channel = this.socket.channel(topic, ...args)
+        const answer = Deferred.unsafeMake<
           Channel<ChannelFor<R, T>>,
-          JoinError<Failure<ChannelFor<R, T>["join"]>> | JoinTimeout
-        >((resume) => {
-          channel
-            .join()
-            .receive("ok", () => resume(Effect.succeed(new Channel(channel))))
-            .receive("error", (error) => resume(Effect.fail(new JoinError({ topic, error }))))
-            .receive("timeout", () => resume(Effect.fail(new JoinTimeout({ topic }))))
-        })
-        const closed = Effect.async<never, ChannelClosed>((resume) => {
-          const ref = channel.onClose(() => resume(Effect.fail(new ChannelClosed({ topic }))))
-          return Effect.sync(() => channel.off("phx_close", ref))
-        })
-        return Effect.raceFirst(answered, closed).pipe(Effect.tapErrorCause(() => leave(channel)))
+          JoinError<Failure<ChannelFor<R, T>["join"]>> | JoinTimeout | ChannelClosed
+        >(FiberId.none)
+        const settle = (exit: Answer) => {
+          channel.off(CHANNEL_EVENTS.close, closing)
+          Deferred.unsafeDone(answer, exit)
+        }
+        const closing = channel.onClose(() => settle(Exit.fail(new ChannelClosed({ topic }))))
+        channel
+          .join()
+          .receive("ok", () => settle(Exit.succeed(new Channel(channel))))
+          .receive("error", (error) => settle(Exit.fail(new JoinError({ topic, error }))))
+          .receive("timeout", () => settle(Exit.fail(new JoinTimeout({ topic }))))
+        return { channel, answer }
       }),
+      ({ channel }) => leave(channel),
+    ).pipe(
+      Effect.flatMap(({ channel, answer }) =>
+        Deferred.await(answer).pipe(Effect.tapErrorCause(() => leave(channel))),
+      ),
     )
   }
 }

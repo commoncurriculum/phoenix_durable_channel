@@ -247,6 +247,9 @@ export const channelMachine = setup({
         leaving: {
           tags: "leaving",
           entry: "lose",
+          on: {
+            REPLACED: { target: "#channel.closed", actions: { type: "answerLeave", params: "ok" } },
+          },
           initial: "checkingSocket",
           states: {
             checkingSocket: {
