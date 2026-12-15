@@ -16,15 +16,6 @@ import {
   type TopicOf,
 } from "./socket"
 
-export class JoinError<E = unknown> extends Data.TaggedError("JoinError")<{
-  readonly topic: string
-  readonly error: E
-}> {}
-
-export class JoinTimeout extends Data.TaggedError("JoinTimeout")<{
-  readonly topic: string
-}> {}
-
 export class PushError<E = unknown> extends Data.TaggedError("PushError")<{
   readonly topic: string
   readonly event: string
@@ -45,9 +36,6 @@ declare const joined: unique symbol
 export type Joined<S extends ChannelSchema = ChannelSchema> = PhoenixChannel<S> & {
   readonly [joined]: true
 }
-
-type JoinFailure<S extends ChannelSchema> =
-  JoinError<Failure<S["join"]>> | JoinTimeout | ChannelClosed
 
 const ended = (channel: PhoenixChannel): boolean => channel.actor.getSnapshot().status === "done"
 
@@ -88,7 +76,7 @@ export const Channel = {
   join: <S extends ChannelSchema>(
     channel: PhoenixChannel<S>,
     timeout?: number,
-  ): Effect.Effect<Joined<S>, JoinFailure<S>> =>
+  ): Effect.Effect<Joined<S>, ChannelClosed> =>
     Effect.async((resume) => {
       const { topic } = channel
       if (ended(channel)) return resume(Effect.fail(new ChannelClosed({ topic })))
@@ -97,12 +85,10 @@ export const Channel = {
         answering.unsubscribe()
         channel.off(CHANNEL_EVENTS.close, closing)
       }
-      const answering = channel.actor.on("answerJoin", ({ status, response }) => {
+      const answering = channel.actor.on("answerJoin", ({ status }) => {
+        if (status !== "ok") return
         stop()
-        if (status === "ok") resume(Effect.succeed(channel as Joined<S>))
-        else if (status === "error")
-          resume(Effect.fail(new JoinError({ topic, error: response as Failure<S["join"]> })))
-        else resume(Effect.fail(new JoinTimeout({ topic })))
+        resume(Effect.succeed(channel as Joined<S>))
       })
       const closing = channel.onClose(() => {
         stop()
