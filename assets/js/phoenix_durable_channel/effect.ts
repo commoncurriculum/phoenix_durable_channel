@@ -132,17 +132,16 @@ class Channel<S extends ChannelSchema = ChannelSchema> {
   > {
     const { channel } = this
     const topic = channel.topic
+    const ended = () => channel.isLeaving() || channel.isClosed()
     return Effect.async((resume) => {
-      if (channel.isClosed()) return resume(Effect.fail(new ChannelClosed({ topic })))
+      if (ended()) return resume(Effect.fail(new ChannelClosed({ topic })))
       const push = channel.push(event, ...args)
       push
         .receive("ok", (result) => resume(Effect.succeed(result)))
         .receive("error", (error) => resume(Effect.fail(new PushError({ topic, event, error }))))
         .receive("timeout", () =>
           resume(
-            Effect.fail(
-              channel.isClosed() ? new ChannelClosed({ topic }) : new PushTimeout({ topic, event }),
-            ),
+            Effect.fail(ended() ? new ChannelClosed({ topic }) : new PushTimeout({ topic, event })),
           ),
         )
       return Effect.sync(() => push.cancel())

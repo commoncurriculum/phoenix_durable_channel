@@ -110,11 +110,12 @@ test("a push is sent each time its Effect runs, and not before", async () => {
 })
 
 test("a push fails with the server's error, a timeout, or the channel's close, each tagged", async () => {
-  const left = await Effect.runPromise(
+  const { left, inFlight } = await Effect.runPromise(
     Effect.scoped(
       Effect.gen(function* () {
         const socket = yield* Socket.connect<Routes>(url, fast)
         const channel = yield* socket.join(room("effect-errors"), {})
+        const inFlight = yield* Effect.forkDaemon(channel.push("noreply", {}, 5_000))
 
         const refused = yield* Effect.flip(channel.push("error", { reason: "no" }))
         expectTypeOf(refused).toEqualTypeOf<
@@ -127,9 +128,12 @@ test("a push fails with the server's error, a timeout, or the channel's close, e
         expect(yield* Effect.flip(channel.push("noreply", {}, 50))).toEqual(
           new PushTimeout({ topic: channel.topic, event: "noreply" }),
         )
-        return channel
+        return { left: channel, inFlight }
       }),
     ),
+  )
+  expect(await Effect.runPromise(Effect.flip(Fiber.join(inFlight)))).toEqual(
+    new ChannelClosed({ topic: left.topic }),
   )
   expect(await Effect.runPromise(Effect.flip(left.push("echo", { word: "late" })))).toEqual(
     new ChannelClosed({ topic: left.topic }),
