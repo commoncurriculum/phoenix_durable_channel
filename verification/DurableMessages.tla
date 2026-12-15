@@ -69,17 +69,9 @@ Range(s) == {s[i] : i \in DOMAIN s}
 
 ---------------------------------------------------------------------------
 
-Sendable(h) == {i \in DOMAIN h : h[i].state = "buffered" /\ (Broken # "noResend" \/ h[i].fresh)}
+Sendable == {i \in DOMAIN held : held[i].state = "buffered" /\ (Broken # "noResend" \/ held[i].fresh)}
 
-InFlight(h) == Cardinality({i \in DOMAIN h : h[i].state = "sent"})
-
-PushFrame(h, i) == [k |-> "push", g |-> joinGen, id |-> h[i].id, num |-> taken + InFlight(h) + 1, w |-> wave]
-
-Sends(h, i) ==
-    /\ held' = [h EXCEPT ![i].state = "sent", ![i].fresh = FALSE]
-    /\ toServer' = [toServer EXCEPT ![connection] = Append(@, PushFrame(h, i))]
-
-Flushing == open /\ channel = "joined" /\ ~backingOff
+InFlight == Cardinality({i \in DOMAIN held : held[i].state = "sent"})
 
 Rebuffered == [i \in DOMAIN held |-> [held[i] EXCEPT !.state = "buffered"]]
 
@@ -186,9 +178,6 @@ AppPushes ==
        IN IF channel = "closed"
           THEN /\ answers' = Append(answers, [id |-> pushes + 1, status |-> "timeout"])
                /\ UNCHANGED <<held, toServer>>
-          ELSE IF Flushing /\ Sendable(held) = {}
-          THEN /\ Sends(h, Len(h))
-               /\ UNCHANGED answers
           ELSE /\ held' = h
                /\ UNCHANGED <<answers, toServer>>
     /\ UNCHANGED <<connection, open, gens, joinGen, channel, backingOff, wave, taken, toClient,
@@ -211,9 +200,14 @@ BackoffEnds ==
                    toServer, toClient, serverOpen, serverVars, historyVars>>
 
 ClientSendsNext ==
-    /\ Flushing
-    /\ Sendable(held) # {}
-    /\ Sends(held, CHOOSE i \in Sendable(held) : \A j \in Sendable(held) : i <= j)
+    /\ open
+    /\ channel = "joined"
+    /\ ~backingOff
+    /\ Sendable # {}
+    /\ LET i == CHOOSE j \in Sendable : \A k \in Sendable : j <= k
+       IN /\ held' = [held EXCEPT ![i].state = "sent", ![i].fresh = FALSE]
+          /\ toServer' = [toServer EXCEPT ![connection] = Append(@, [k |-> "push", g |-> joinGen, id |-> held[i].id,
+                                                                    num |-> taken + InFlight + 1, w |-> wave])]
     /\ UNCHANGED <<connection, open, gens, joinGen, channel, backingOff, wave, taken, answers, pushes,
                    toClient, serverOpen, serverVars, historyVars>>
 

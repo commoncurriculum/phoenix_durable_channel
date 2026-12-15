@@ -23,7 +23,7 @@ type OutboxContext = Data<{
   tries: number
 }>
 
-const without = (ids: ReadonlyArray<number>, id: number) => ids.filter((held) => held !== id)
+const without = (ids: ReadonlyArray<number>, id: number) => ids.filter((other) => other !== id)
 
 export const outboxMachine = setup({
   types: {
@@ -71,10 +71,14 @@ export const outboxMachine = setup({
     },
     joined: {
       initial: "ready",
-      on: { LOST: { target: "away", actions: [assign({ tries: 0 }), emit({ type: "rebuffer" })] } },
+      on: {
+        LOST: {
+          target: "away",
+          actions: ["requeue", assign({ tries: 0 }), emit({ type: "rebuffer" })],
+        },
+      },
       states: {
         ready: {
-          entry: "requeue",
           initial: "idle",
           on: {
             TAKEN: {
@@ -87,7 +91,7 @@ export const outboxMachine = setup({
                 emit(({ event }) => ({ type: "taken" as const, id: event.id })),
               ],
             },
-            NOT_TAKEN: { target: "backingOff", actions: "rebuffer" },
+            NOT_TAKEN: { target: "backingOff", actions: ["requeue", "rebuffer"] },
           },
           states: {
             idle: { always: { guard: "hasQueued", target: "sending" } },
