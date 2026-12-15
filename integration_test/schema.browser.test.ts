@@ -1,4 +1,3 @@
-import { Cause, Effect, Exit, Option } from "effect"
 import { expect, expectTypeOf, test } from "vitest"
 import {
   Channel,
@@ -136,40 +135,6 @@ test("a receive added while the answer is delivered fires once", async () => {
   )
   await new Promise((resolve) => setTimeout(resolve, 0))
   expect(calls).toEqual(["tide"])
-})
-
-test("a reply's effect succeeds with the answer, fails with the error or a TimeoutException, and replays a settled answer", async () => {
-  const socket = openSocket<Routes>()
-  socket.connect()
-  const channel = socket.channel(`room:schema-effect:${name()}`, { hello: "world" })
-  expect(await Effect.runPromise(channel.join().effect)).toEqual({
-    joins: 1,
-    params: { hello: "world", phx_durable: true },
-  })
-
-  const echo = channel.push("echo", { word: "tide" })
-  expectTypeOf(echo.effect).toEqualTypeOf<Effect.Effect<{ word: string }, unknown>>()
-  expect(await Effect.runPromise(echo.effect)).toEqual({ word: "tide" })
-  expect(await Effect.runPromise(echo.effect)).toEqual({ word: "tide" })
-
-  const refused = channel.push("error", { reason: "no" }).effect
-  expectTypeOf(refused).toEqualTypeOf<
-    Effect.Effect<never, { reason: string } | Cause.TimeoutException>
-  >()
-  expect(await Effect.runPromise(Effect.flip(refused))).toEqual({ reason: "no" })
-
-  const untyped = openSocket()
-  untyped.connect()
-  const room = untyped.channel(`room:schema-effect:${name()}`, {})
-  await Effect.runPromise(room.join().effect)
-  const exit = await Effect.runPromiseExit(room.push("noreply", {}, 50).effect)
-  expect(Exit.isFailure(exit) && Cause.isTimeoutException(Cause.squash(exit.cause))).toBe(true)
-
-  const unanswered = room.push("noreply", {}, 200)
-  expect(await Effect.runPromise(Effect.timeoutOption(unanswered.effect, 20))).toEqual(
-    Option.none(),
-  )
-  expect(await answer(unanswered)).toEqual({ status: "timeout", response: undefined })
 })
 
 test("a durable event's answers are typed the same way", async () => {

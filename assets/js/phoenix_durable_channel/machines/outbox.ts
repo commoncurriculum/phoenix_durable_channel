@@ -5,6 +5,7 @@ export type OutboxEvent =
   | { type: "JOINED" }
   | { type: "LOST" }
   | { type: "ENQUEUE"; id: number }
+  | { type: "DROP"; id: number }
   | { type: "TAKEN"; id: number }
   | { type: "NOT_TAKEN" }
   | { type: "STOP" }
@@ -47,7 +48,14 @@ export const outboxMachine = setup({
   id: "outbox",
   context: { held: [], taken: 0, tries: 0 },
   initial: "away",
-  on: { STOP: ".stopped" },
+  on: {
+    STOP: ".stopped",
+    DROP: {
+      actions: assign(({ context, event }) => ({
+        held: context.held.filter((id) => id !== event.id),
+      })),
+    },
+  },
   states: {
     away: {
       on: {

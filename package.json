@@ -8,7 +8,8 @@
   },
   "type": "module",
   "exports": {
-    ".": "./assets/js/phoenix_durable_channel/index.ts"
+    ".": "./assets/js/phoenix_durable_channel/index.ts",
+    "./effect": "./assets/js/phoenix_durable_channel/effect.ts"
   },
   "files": [
     "assets/js"

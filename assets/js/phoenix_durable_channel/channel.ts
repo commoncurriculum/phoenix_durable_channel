@@ -50,14 +50,14 @@ type NonNeverKey<T> = {
 export type EventName<S extends ChannelSchema> = NonNeverKey<S["events"]> & string
 export type Failure<Answerable> =
   Required<Answerable> extends { error: infer Response } ? Response : unknown
-type Optional<P, Rest extends Array<unknown>> = {} extends P
+export type Optional<P, Rest extends Array<unknown>> = {} extends P
   ? [payload?: P, ...rest: Partial<Rest>]
   : [payload: P, ...rest: Partial<Rest>]
 export type JoinArgs<S extends ChannelSchema> = Optional<
   S["join"]["params"] | (() => S["join"]["params"]),
   [options: ChannelOptions]
 >
-type Handler<Payload> = (payload: Payload, ref?: string | null, joinRef?: string | null) => void
+export type Handler<Payload> =(payload: Payload, ref?: string | null, joinRef?: string | null) => void
 type Pushes<S extends ChannelSchema> = {
   [K in NonNeverKey<S["pushes"]>]: S["pushes"][K]
 }
@@ -65,7 +65,7 @@ type Lifecycle = {
   [CHANNEL_EVENTS.close]: unknown
   [CHANNEL_EVENTS.error]: unknown
 }
-type Received<S extends ChannelSchema> = Pushes<S> &
+export type Received<S extends ChannelSchema> =Pushes<S> &
   Lifecycle & {
     [CHANNEL_EVENTS.skipped]: { after: number; next: number }
   }
@@ -330,7 +330,17 @@ export class Channel<S extends ChannelSchema = ChannelSchema> {
   private enqueue(event: string, payload: unknown, timeout: number): Push {
     const outbox =
       this.durable !== null && isDurablePush(event, payload) ? this.durable.outbox : null
-    const push = new Push(event, payload, timeout, outbox !== null, () => this.pushes.delete(push))
+    const push = new Push(
+      event,
+      payload,
+      timeout,
+      outbox !== null,
+      () => this.pushes.delete(push),
+      () => {
+        this.pushes.delete(push)
+        this.durable?.outbox.drop(push)
+      },
+    )
     if (outbox !== null) {
       outbox.add(push)
       return push

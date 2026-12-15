@@ -31,6 +31,7 @@ export const pushMachine = setup({
       timeout: number
       durable: boolean
       ref: string | null
+      everSent: boolean
       response: unknown
     }>,
     input: {} as { timeout: number; durable: boolean },
@@ -45,7 +46,7 @@ export const pushMachine = setup({
   },
   actions: {
     keepResponse: assign((_, response: unknown) => ({ response })),
-    sent: assign((_, params: { ref: string; durable: boolean }) => params),
+    sent: assign((_, params: { ref: string; durable: boolean }) => ({ ...params, everSent: true })),
     finish: emit(({ context }, status: ReplyStatus) => ({
       type: "finished" as const,
       status,
@@ -58,6 +59,7 @@ export const pushMachine = setup({
     timeout: input.timeout,
     durable: input.durable,
     ref: null,
+    everSent: false,
     response: undefined,
   }),
   initial: "buffered",
