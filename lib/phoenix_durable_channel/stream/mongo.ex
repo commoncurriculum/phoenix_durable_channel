@@ -31,14 +31,7 @@ if Code.ensure_loaded?(Mongo) do
 
     @doc false
     def create_indexes do
-      indexes = [
-        [key: [topic: 1, number: 1], name: "topic_number", unique: true],
-        [
-          key: [topic: 1, number: -1],
-          name: "topic_fences",
-          partialFilterExpression: %{fence: %{"$exists" => true}}
-        ]
-      ]
+      indexes = [[key: [topic: 1, number: 1], name: "topic_number", unique: true]]
 
       case Mongo.create_indexes(topology(), collection(), indexes) do
         :ok -> :ignore
@@ -54,10 +47,10 @@ if Code.ensure_loaded?(Mongo) do
       fence = %{fence: socket.assigns.phx_fence}
 
       case tail(socket.topic) do
-        {number, :fence} ->
+        {number, :fence, _latest} ->
           unless fill(socket.topic, number, %{}, fence), do: fence(socket)
 
-        {number, :message} ->
+        {number, :message, _latest} ->
           insert(socket.topic, number + 1, fence, fn -> fence(socket) end)
       end
 
@@ -66,10 +59,10 @@ if Code.ensure_loaded?(Mongo) do
 
     @impl PhoenixDurableChannel.Stream
     def append(socket, event, payload) do
-      {number, kind} = tail(socket.topic)
+      {number, kind, latest} = tail(socket.topic)
       fence = socket.assigns[:phx_fence]
 
-      if fence && latest_fence(socket.topic) != fence,
+      if fence && latest != fence,
         do:
           raise("Mongo refused an append to #{socket.topic}: a later join replaced this channel")
 
@@ -77,14 +70,19 @@ if Code.ensure_loaded?(Mongo) do
 
       case kind do
         :fence ->
-          if fill(socket.topic, number, if(fence, do: %{fence: fence}, else: %{}), message),
+          if fill(socket.topic, number, %{fence: latest}, message),
             do: number,
             else: append(socket, event, payload)
 
         :message ->
-          insert(socket.topic, number + 1, message, fn -> append(socket, event, payload) end)
+          insert(socket.topic, number + 1, carry(message, latest), fn ->
+            append(socket, event, payload)
+          end)
       end
     end
+
+    defp carry(message, nil), do: message
+    defp carry(message, latest), do: Map.put(message, :fence, latest)
 
     defp fill(topic, number, match, fields) do
       filter = Map.merge(match, %{topic: topic, number: number, event: %{"$exists" => false}})
@@ -101,11 +99,11 @@ if Code.ensure_loaded?(Mongo) do
     defp tail(topic) do
       case Mongo.find_one(topology(), collection(), %{topic: topic},
              sort: [number: -1],
-             projection: %{number: 1, event: 1}
+             projection: %{number: 1, event: 1, fence: 1}
            ) do
-        %{"number" => number, "event" => _event} -> {number, :message}
-        %{"number" => number} -> {number, :fence}
-        nil -> {0, :message}
+        %{"number" => number, "event" => _event} = tail -> {number, :message, tail["fence"]}
+        %{"number" => number, "fence" => latest} -> {number, :fence, latest}
+        nil -> {0, :message, nil}
       end
     end
 
@@ -126,16 +124,6 @@ if Code.ensure_loaded?(Mongo) do
 
         {:error, error} ->
           raise "Mongo refused an append to #{topic}: #{Exception.message(error)}"
-      end
-    end
-
-    defp latest_fence(topic) do
-      case Mongo.find_one(topology(), collection(), %{topic: topic, fence: %{"$exists" => true}},
-             sort: [number: -1],
-             projection: %{fence: 1}
-           ) do
-        %{"fence" => fence} -> fence
-        nil -> nil
       end
     end
 

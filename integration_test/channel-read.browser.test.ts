@@ -314,7 +314,7 @@ test("a phoenix.js client, which joins without phx_durable, gets a plain channel
   ])
 })
 
-test("on MongoDB a plain channel's durable push appends past a durable join's fence, and the durable client gets it with nothing skipped", async () => {
+test("on MongoDB a plain channel's durable pushes append past a durable join's fence, the durable channel still appends after them, and the durable client gets all with nothing skipped", async () => {
   const logs: Array<string> = []
   const socket = openSocket("/socket", { ...fast, logger: (_kind, message) => logs.push(message) })
   socket.connect()
@@ -325,11 +325,12 @@ test("on MongoDB a plain channel's durable push appends past a durable join's fe
 
   const client = await phoenixJs(name, { stream: "mongo" })
   expect(client.joined).toEqual({ status: "ok", response: {} })
-  expect(await client.push("publish", { body: "plain" })).toEqual({ status: "ok", response: {} })
+  expect(await client.push("publish", { body: "plain 1" })).toEqual({ status: "ok", response: {} })
+  expect(await client.push("publish", { body: "plain 2" })).toEqual({ status: "ok", response: {} })
   client.close()
-  await answer(channel.push("publish", { body: "durable" }))
-  await waitFor(() => seen.length === 2)
-  expect(seen).toEqual(["plain", "durable"])
+  expect((await answer(channel.push("publish", { body: "durable" }))).status).toBe("ok")
+  await waitFor(() => seen.length === 3)
+  expect(seen).toEqual(["plain 1", "plain 2", "durable"])
   expect(logs.filter((line) => line.includes("skipped"))).toEqual([])
 })
 

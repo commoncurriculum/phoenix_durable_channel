@@ -21,23 +21,18 @@ None == [msg |-> FALSE, fence |-> 0, by |-> 0]
 Taken == {n \in 1..MaxNumber : doc[n] # None}
 
 Tail ==
-    IF Taken = {} THEN [n |-> 0, pure |-> FALSE]
+    IF Taken = {} THEN [n |-> 0, pure |-> FALSE, fence |-> 0]
     ELSE LET n == CHOOSE m \in Taken : \A o \in Taken : o <= m
-         IN [n |-> n, pure |-> ~doc[n].msg]
-
-LatestFence ==
-    LET fenced == {n \in Taken : doc[n].fence # 0}
-    IN IF fenced = {} THEN 0
-       ELSE doc[CHOOSE m \in fenced : \A o \in fenced : o <= m].fence
+         IN [n |-> n, pure |-> ~doc[n].msg, fence |-> doc[n].fence]
 
 Init ==
     /\ doc = [n \in 1..MaxNumber |-> None]
     /\ joined = [j \in Procs |-> FALSE]
     /\ fenceAt = [j \in Procs |-> 0]
     /\ jpc = [j \in Procs |-> "waiting"]
-    /\ jtail = [j \in Procs |-> [n |-> 0, pure |-> FALSE]]
+    /\ jtail = [j \in Procs |-> [n |-> 0, pure |-> FALSE, fence |-> 0]]
     /\ pc = [j \in Procs |-> "idle"]
-    /\ tail = [j \in Procs |-> [n |-> 0, pure |-> FALSE]]
+    /\ tail = [j \in Procs |-> [n |-> 0, pure |-> FALSE, fence |-> 0]]
 
 JoinReadsTail(k) ==
     /\ jpc[k] = "waiting"
@@ -67,32 +62,27 @@ JoinWrites(k) ==
                     /\ UNCHANGED <<doc, fenceAt, joined>>
     /\ UNCHANGED <<jtail, pc, tail>>
 
-FenceFirst == Broken = "fenceBeforeTail"
-
 ReadsTail(j) ==
     /\ joined[j]
-    /\ pc[j] = IF FenceFirst THEN "checked" ELSE "idle"
+    /\ pc[j] = "idle"
     /\ tail' = [tail EXCEPT ![j] = Tail]
-    /\ pc' = [pc EXCEPT ![j] = IF FenceFirst THEN "writing" ELSE "tailRead"]
+    /\ pc' = [pc EXCEPT ![j] =
+                IF Tail.fence # j /\ Broken # "noFenceCheck" THEN "refused" ELSE "writing"]
     /\ UNCHANGED <<doc, joined, fenceAt, jpc, jtail>>
 
-ChecksFence(j) ==
-    /\ joined[j]
-    /\ pc[j] = IF FenceFirst THEN "idle" ELSE "tailRead"
-    /\ pc' = [pc EXCEPT ![j] =
-                IF LatestFence # j /\ Broken # "noFenceCheck" THEN "refused"
-                ELSE IF FenceFirst THEN "checked" ELSE "writing"]
-    /\ UNCHANGED <<doc, joined, fenceAt, jpc, jtail, tail>>
+Carried(j) ==
+    CASE Broken = "noCarry" -> 0
+      [] OTHER -> tail[j].fence
 
 Writes(j) ==
     /\ pc[j] = "writing"
     /\ LET n == tail[j].n
        IN IF tail[j].pure
-          THEN IF doc[n] # None /\ ~doc[n].msg /\ (doc[n].fence = j \/ Broken = "fillAnyFence")
+          THEN IF doc[n] # None /\ ~doc[n].msg /\ (doc[n].fence = tail[j].fence \/ Broken = "fillAnyFence")
                THEN doc' = [doc EXCEPT ![n] = [msg |-> TRUE, fence |-> doc[n].fence, by |-> j]]
                ELSE UNCHANGED doc
           ELSE IF n + 1 <= MaxNumber /\ doc[n + 1] = None
-               THEN doc' = [doc EXCEPT ![n + 1] = [msg |-> TRUE, fence |-> 0, by |-> j]]
+               THEN doc' = [doc EXCEPT ![n + 1] = [msg |-> TRUE, fence |-> Carried(j), by |-> j]]
                ELSE UNCHANGED doc
     /\ pc' = [pc EXCEPT ![j] = "idle"]
     /\ UNCHANGED <<joined, fenceAt, jpc, jtail, tail>>
@@ -100,7 +90,7 @@ Writes(j) ==
 Next ==
     \E j \in Procs :
         \/ JoinReadsTail(j) \/ JoinWrites(j)
-        \/ ReadsTail(j) \/ ChecksFence(j) \/ Writes(j)
+        \/ ReadsTail(j) \/ Writes(j)
 
 Spec == Init /\ [][Next]_vars
 
@@ -112,5 +102,8 @@ NothingAfterALaterFence ==
 
 ClientsSeeNoGap ==
     \A n \in Taken : ~doc[n].msg => n = Tail.n
+
+RefusedOnlyByALaterJoin ==
+    \A j \in Procs : pc[j] = "refused" => \E k \in Procs : k > j /\ joined[k]
 
 ==============================================================================
