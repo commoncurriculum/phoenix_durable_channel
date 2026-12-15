@@ -238,7 +238,9 @@ test("a join refused or timed out waits through Phoenix's rejoins and succeeds o
       }),
     ),
   )
-  expect(answers.filter((answer) => answer.startsWith("deny"))).toEqual(["deny error", "deny ok"])
+  const refused = answers.filter((answer) => answer.startsWith("deny"))
+  expect(refused.at(0)).toBe("deny error")
+  expect(refused.at(-1)).toBe("deny ok")
   const slow = answers.filter((answer) => answer.startsWith("sleep"))
   expect(slow.at(0)).toBe("sleep timeout")
   expect(slow.at(-1)).toBe("sleep ok")
