@@ -215,14 +215,17 @@ test("a join fails with the server's first answer and, as in Phoenix, the channe
   expect(slowChannel.status.state).toBe("closed")
 })
 
-test("interrupting a join stops the wait, and the channel joins anyway, as in Phoenix", async () => {
+test("interrupting a join stops the wait, and the channel joins anyway, as in Phoenix; joining again waits for that join", async () => {
   const channel = await Effect.runPromise(
     Effect.scoped(
       Effect.gen(function* () {
         const socket = yield* Socket.connect<Routes>(url, fast)
         const channel = yield* Channel.open(socket, room("slow"), { sleep: 100 })
         expect(yield* Effect.timeoutOption(Channel.join(channel), 10)).toEqual(Option.none())
-        yield* until(() => channel.status.state === "joined")
+        expect(channel.status.state).toBe("joining")
+        expect(yield* Channel.join(channel)).toBe(channel)
+        expect(channel.status.state).toBe("joined")
+        expect(yield* Channel.join(channel)).toBe(channel)
         return channel
       }),
     ),

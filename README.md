@@ -232,9 +232,7 @@ end
 
 ### 2d. The client: open the channel
 
-The client turns nothing on: the server decides. It joins every channel with `phx_durable: true`. A channel whose server answers the join with `phx_durable: true` is durable: every push on it is numbered and sent again until the server answers it, except Phoenix's own `phx_` events and binary payloads, which go as plain pushes. A channel whose server answers without it is a plain Phoenix channel.
-
-The `id` is one per page load. A push is answered `"ok"` or `"error"` exactly once, and `channel.on` gets each durable message once and in order.
+Client code does not change, and never says or checks what is durable: that is the server's `use PhoenixDurableChannel.Channel` and `push_durable/3`. The `id` is one per page load.
 
 ```ts
 const id = crypto.randomUUID()
@@ -249,7 +247,7 @@ channel
 channel.on("new_msg", (message) => {})
 ```
 
-A push on a durable channel is answered `"timeout"` only when its channel is closed (`channel.leave()`); a dropped connection is not an answer. It waits, and goes again after the rejoin.
+With that server channel, a push is answered `"ok"` or `"error"` exactly once, and a dropped connection is not an answer: it waits, goes again after the rejoin, and is answered `"timeout"` only when its channel is closed (`channel.leave()`). `channel.on` gets each `push_durable/3` message once and in order. How the client does this is in [How durable messages work](#how-durable-messages-work).
 
 ### 2e. Deploying it
 
@@ -318,7 +316,7 @@ const program = Effect.scoped(
 ```
 
 - `Socket.connect` and `Channel.open` are scoped: the channel leaves and the socket disconnects when the scope closes. Bind handlers and `Presence` between `Channel.open` and `Channel.join`, as with `socket.channel` and `channel.join`, so nothing the server sends on join is missed.
-- `Channel.join` succeeds with the channel, typed `Joined`, once the server accepts the join. It fails with the join's first answer: `JoinError` (the server's `{:error, reply}`, typed by the route's join `error`), `JoinTimeout`, or `ChannelClosed` when the channel closes first, such as when another `socket.channel` of the same topic replaces it. As in Phoenix, a channel whose join failed keeps rejoining until it leaves, and joins once however often `join` runs. Interrupting a join only stops the wait.
+- `Channel.join` succeeds with the channel, typed `Joined`, once the server accepts the join. It fails with the join's first answer: `JoinError` (the server's `{:error, reply}`, typed by the route's join `error`), `JoinTimeout`, or `ChannelClosed` when the channel closes first, such as when another `socket.channel` of the same topic replaces it. As in Phoenix, a channel whose join failed keeps rejoining until it leaves, and interrupting a join only stops the wait. `Channel.join` sends the join only the first time it runs; a later run succeeds once the channel is joined, so `Effect.retry` waits for a rejoin.
 - `Channel.push` takes only a `Joined` channel, so a push before a join does not type check. It sends the push each time it runs, so `Effect.retry` and `Effect.repeat` send it again. It succeeds with the event's result and fails with `PushError` (the server's `{:error, reply}`, typed by the event's `error`), `PushTimeout`, or `ChannelClosed` when the channel leaves or closes first.
 - Interrupting a push that was never sent drops it, as `push.cancel()` does. Interrupting one already sent only stops the wait: the server may have run it.
 - Every failure is a tagged error with the `topic`, and the `event` for a push, so `Effect.catchTag("PushError", ...)` picks one out.
@@ -348,7 +346,7 @@ On the server, a wrapper that reads the context from `handle_in/3`'s payload, su
 
 ## How durable messages work
 
-On the wire, a durable message's number is a sixth element of the V2 frame, `[join_ref, ref, topic, event, payload, number]`, and one the server pushes adds its epoch as a seventh. The client joins every channel with `phx_durable: true`. The server channel assigns `phx_durable` and adds `phx_durable: true` to the join reply, so the client knows the server speaks durable messages. On a channel joined without it, `phx_read`, `phx_reader` and any numbered frame are answered `{:error, %{reason: "invalid"}}`, as is a numbered frame whose number is not a positive integer, a `phx_read` with an `after` that is not a number of 0 or more, or on a stream that is not read through the channel.
+On the wire, a durable message's number is a sixth element of the V2 frame, `[join_ref, ref, topic, event, payload, number]`, and one the server pushes adds its epoch as a seventh. The client joins every channel with `phx_durable: true`. The server channel assigns `phx_durable` and adds `phx_durable: true` to the join reply, so the client knows the server speaks durable messages. The client then numbers every push on that channel and sends it again until the server answers it, except Phoenix's own `phx_` events and binary payloads, which go as plain pushes; a join answered without it makes a plain Phoenix channel. On a channel joined without it, `phx_read`, `phx_reader` and any numbered frame are answered `{:error, %{reason: "invalid"}}`, as is a numbered frame whose number is not a positive integer, a `phx_read` with an `after` that is not a number of 0 or more, or on a stream that is not read through the channel.
 
 **The client's pushes:**
 
