@@ -1,4 +1,3 @@
-import { effect } from "@supergrain/kernel"
 import { Data, Effect, type Scope } from "effect"
 import type {
   Channel as PhoenixChannel,
@@ -47,9 +46,10 @@ export type Joined<S extends ChannelSchema = ChannelSchema> = PhoenixChannel<S> 
   readonly [joined]: true
 }
 
-type JoinFailure<S extends ChannelSchema> = JoinError<Failure<S["join"]>> | JoinTimeout | ChannelClosed
+type JoinFailure<S extends ChannelSchema> =
+  JoinError<Failure<S["join"]>> | JoinTimeout | ChannelClosed
 
-const ended =(channel: PhoenixChannel): boolean => channel.actor.getSnapshot().status === "done"
+const ended = (channel: PhoenixChannel): boolean => channel.actor.getSnapshot().status === "done"
 
 const leave = (channel: PhoenixChannel): Effect.Effect<void> =>
   Effect.async<void>((resume) => {
@@ -89,33 +89,29 @@ export const Channel = {
     channel: PhoenixChannel<S>,
     timeout?: number,
   ): Effect.Effect<Joined<S>, JoinFailure<S>> =>
-    Effect.async((resume) => {
+    Effect.suspend(() => {
       const { topic } = channel
-      if (ended(channel)) return resume(Effect.fail(new ChannelClosed({ topic })))
-      const succeed = Effect.succeed(channel as Joined<S>)
-      if (channel.status.state === "joined") return resume(succeed)
-      let stopWatching = () => {}
-      const stop = () => {
-        stopWatching()
-        channel.off(CHANNEL_EVENTS.close, closing)
-      }
-      const settle = (answer: Effect.Effect<Joined<S>, JoinFailure<S>>) => {
-        stop()
-        resume(answer)
-      }
-      const closing = channel.onClose(() => settle(Effect.fail(new ChannelClosed({ topic }))))
-      if (channel.actor.getSnapshot().matches("unjoined")) {
-        channel
-          .join(timeout)
-          .receive("ok", () => settle(succeed))
-          .receive("error", (error) => settle(Effect.fail(new JoinError({ topic, error }))))
-          .receive("timeout", () => settle(Effect.fail(new JoinTimeout({ topic }))))
-      } else {
-        stopWatching = effect(() => {
-          if (channel.status.state === "joined") settle(succeed)
+      if (ended(channel)) return Effect.fail(new ChannelClosed({ topic }))
+      if (channel.status.state === "joined") return Effect.succeed(channel as Joined<S>)
+      const answered = Effect.async<Joined<S>, JoinFailure<S>>((resume) => {
+        const answering = channel.actor.on("answerJoin", ({ status, response }) => {
+          answering.unsubscribe()
+          if (status === "ok") resume(Effect.succeed(channel as Joined<S>))
+          else if (status === "error")
+            resume(Effect.fail(new JoinError({ topic, error: response as Failure<S["join"]> })))
+          else resume(Effect.fail(new JoinTimeout({ topic })))
         })
-      }
-      return Effect.sync(stop)
+        if (channel.actor.getSnapshot().matches("unjoined")) channel.join(timeout)
+        return Effect.sync(() => answering.unsubscribe())
+      })
+      const closed = Effect.async<never, ChannelClosed>((resume) => {
+        const closing = channel.onClose(() => {
+          channel.off(CHANNEL_EVENTS.close, closing)
+          resume(Effect.fail(new ChannelClosed({ topic })))
+        })
+        return Effect.sync(() => channel.off(CHANNEL_EVENTS.close, closing))
+      })
+      return Effect.raceFirst(answered, closed)
     }),
 
   push: <S extends ChannelSchema, E extends EventName<S>>(

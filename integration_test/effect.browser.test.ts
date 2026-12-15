@@ -200,6 +200,18 @@ test("a join fails with the server's first answer and, as in Phoenix, the channe
         expectTypeOf(refused).toEqualTypeOf<JoinError<unknown> | JoinTimeout | ChannelClosed>()
         expect(refused).toEqual(new JoinError({ topic: "room:deny", error: { reason: "denied" } }))
         expect(denied.status.state).not.toBe("closed")
+        let runs = 0
+        const retried = yield* Effect.flip(
+          Effect.retry(
+            Effect.suspend(() => {
+              runs++
+              return Channel.join(denied)
+            }),
+            { times: 2 },
+          ),
+        )
+        expect(retried).toEqual(new JoinError({ topic: "room:deny", error: { reason: "denied" } }))
+        expect(runs).toBe(3)
 
         const slow = room("slow")
         const slowChannel = yield* Channel.open(socket, slow, { sleep: 300 })

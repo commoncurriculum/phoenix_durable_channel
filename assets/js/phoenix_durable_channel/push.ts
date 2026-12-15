@@ -26,7 +26,7 @@ export class Push<Ok = unknown, Failure = unknown> extends Reply<Ok, Failure> {
         this.status.state = tagged(snapshot, decodePushState)
       },
       (event) => {
-        if (event.type === "finished") this.answer(event.status, event.response)
+        this.answer(event.status, event.response)
       },
     )
   }

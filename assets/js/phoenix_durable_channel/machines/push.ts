@@ -11,8 +11,7 @@ type PushEvent =
   | { type: "CONNECTION_LOST" }
   | { type: "CHANNEL_CLOSED" }
 
-export type PushEmitted =
-  { type: "finished"; status: ReplyStatus; response: unknown } | { type: "cancelled" }
+export type PushEmitted = { type: "finished"; status: ReplyStatus; response: unknown }
 
 const keepResponse = {
   type: "keepResponse",
@@ -104,6 +103,6 @@ export const pushMachine = setup({
     error: { type: "final", tags: "error", entry: { type: "finish", params: "error" } },
     timeout: { type: "final", tags: "timeout", entry: { type: "finish", params: "timeout" } },
     closed: { type: "final", tags: "closed", entry: { type: "finish", params: "timeout" } },
-    cancelled: { type: "final", tags: "cancelled", entry: emit({ type: "cancelled" as const }) },
+    cancelled: { type: "final", tags: "cancelled" },
   },
 })
