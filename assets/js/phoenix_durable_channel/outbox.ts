@@ -1,12 +1,14 @@
-import type { Actor } from "xstate"
+import type { Actor, Subscription } from "xstate"
 import { backoff, ignore, startMachine } from "./actors"
 import { outboxMachine } from "./machines/outbox"
 import type { Push } from "./push"
 import { isNotTaken } from "./wire"
 
+type Held = { push: Push; cancelling: Subscription }
+
 export class Outbox {
   private readonly actor: Actor<typeof outboxMachine>
-  private readonly pushes = new Map<number, Push>()
+  private readonly held = new Map<number, Held>()
   private nextId = 0
 
   constructor(
@@ -22,12 +24,12 @@ export class Outbox {
       (event) => {
         switch (event.type) {
           case "send":
-            return this.send(this.pushes.get(event.id)!, event.number)
+            return this.send(this.held.get(event.id)!.push, event.number)
           case "taken":
-            this.pushes.delete(event.id)
+            this.release(event.id)
             return
           case "rebuffer":
-            for (const push of this.pushes.values()) push.actor.send({ type: "CONNECTION_LOST" })
+            for (const { push } of this.held.values()) push.actor.send({ type: "CONNECTION_LOST" })
             return
         }
       },
@@ -36,16 +38,12 @@ export class Outbox {
 
   add(push: Push): void {
     const id = ++this.nextId
-    this.pushes.set(id, push)
-    this.actor.send({ type: "ENQUEUE", id })
-  }
-
-  cancel(push: Push): void {
-    for (const [id, held] of this.pushes) {
-      if (held !== push) continue
-      this.pushes.delete(id)
+    const cancelling = push.actor.on("cancelled", () => {
+      this.release(id)
       this.actor.send({ type: "CANCEL", id })
-    }
+    })
+    this.held.set(id, { push, cancelling })
+    this.actor.send({ type: "ENQUEUE", id })
   }
 
   joined(): void {
@@ -58,9 +56,9 @@ export class Outbox {
 
   drain(): Array<Push> {
     this.actor.send({ type: "STOP" })
-    const held = [...this.pushes.values()]
-    this.pushes.clear()
-    return held
+    const pushes = [...this.held.values()].map(({ push }) => push)
+    for (const id of [...this.held.keys()]) this.release(id)
+    return pushes
   }
 
   closed(): void {
@@ -68,7 +66,7 @@ export class Outbox {
   }
 
   receiveReply(ref: string, status: string, response: unknown): boolean {
-    for (const [id, push] of this.pushes) {
+    for (const [id, { push }] of this.held) {
       if (push.ref !== ref) continue
       if (status === "error" && isNotTaken(response)) {
         this.actor.send({ type: "NOT_TAKEN" })
@@ -79,5 +77,10 @@ export class Outbox {
       return true
     }
     return false
+  }
+
+  private release(id: number): void {
+    this.held.get(id)!.cancelling.unsubscribe()
+    this.held.delete(id)
   }
 }

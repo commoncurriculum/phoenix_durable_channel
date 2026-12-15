@@ -32,7 +32,7 @@ export const decodeChannelState = Schema.decodeUnknownSync(
 )
 
 export const decodePushState = Schema.decodeUnknownSync(
-  Schema.Literal("buffered", "sent", "ok", "error", "timeout", "cancelled"),
+  Schema.Literal("buffered", "sent", "ok", "error", "timeout", "closed", "cancelled"),
 )
 
 export const CHANNEL_EVENTS = {

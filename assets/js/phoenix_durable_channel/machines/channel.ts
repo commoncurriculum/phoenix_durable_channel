@@ -23,6 +23,7 @@ export type ChannelEmitted =
   | { type: "answerLeave"; status: "ok" | "timeout" }
   | { type: "joined"; response: unknown }
   | { type: "lost" }
+  | { type: "leaving" }
   | { type: "errored"; reason: unknown }
   | { type: "closed"; reason: unknown }
 
@@ -34,6 +35,7 @@ type ChannelContext = Data<{
   leaveRef: string | null
   rejoinTries: number
   joinResponse: unknown
+  leaveAnswer: "ok" | "timeout"
 }>
 
 export const channelMachine = setup({
@@ -72,7 +74,7 @@ export const channelMachine = setup({
       type: "answerJoin" as const,
       ...params,
     })),
-    answerLeave: emit((_, status: "ok" | "timeout") => ({ type: "answerLeave" as const, status })),
+    closePushes: emit({ type: "leaving" }),
     leaveJoin: emit(({ context }) => ({ type: "leave" as const, joinRef: context.joinRef })),
   },
 }).createMachine({
@@ -85,6 +87,7 @@ export const channelMachine = setup({
     leaveRef: null,
     rejoinTries: 0,
     joinResponse: undefined,
+    leaveAnswer: "ok",
   }),
   initial: "unjoined",
   on: {
@@ -103,7 +106,7 @@ export const channelMachine = setup({
       tags: "closed",
       on: {
         JOIN: { target: "member", actions: assign({ timeout: ({ event }) => event.timeout }) },
-        LEAVE: { target: "closed", actions: { type: "answerLeave", params: "ok" } },
+        LEAVE: "closed",
       },
     },
     member: {
@@ -129,10 +132,7 @@ export const channelMachine = setup({
             },
             awaitingSocket: {
               on: {
-                LEAVE: {
-                  target: "#channel.closed",
-                  actions: { type: "answerLeave", params: "ok" },
-                },
+                LEAVE: "#channel.closed",
                 SOCKET_OPEN: {
                   target: "awaitingReply",
                   actions: { type: "socketOpened", params: ({ event }) => event.connection },
@@ -206,7 +206,7 @@ export const channelMachine = setup({
           entry: "lose",
           initial: "checkingSocket",
           on: {
-            LEAVE: { target: "#channel.closed", actions: { type: "answerLeave", params: "ok" } },
+            LEAVE: "#channel.closed",
             SOCKET_OPEN: {
               target: "joining",
               actions: [
@@ -246,19 +246,13 @@ export const channelMachine = setup({
         },
         leaving: {
           tags: "leaving",
-          entry: "lose",
-          on: {
-            REPLACED: { target: "#channel.closed", actions: { type: "answerLeave", params: "ok" } },
-          },
+          entry: "closePushes",
           initial: "checkingSocket",
           states: {
             checkingSocket: {
               always: [
                 { guard: "socketIsOpen", target: "awaitingReply" },
-                {
-                  target: "#channel.closed",
-                  actions: ["leaveJoin", { type: "answerLeave", params: "ok" }],
-                },
+                { target: "#channel.closed", actions: "leaveJoin" },
               ],
             },
             awaitingReply: {
@@ -268,19 +262,15 @@ export const channelMachine = setup({
                 input: ({ context }) => ({ ms: context.timeout }),
                 onDone: {
                   target: "#channel.closed",
-                  actions: { type: "answerLeave", params: "timeout" },
+                  actions: assign({ leaveAnswer: "timeout" as const }),
                 },
               },
               on: {
-                LEAVE_REPLY: {
-                  guard: "answersLeave",
-                  target: "#channel.closed",
-                  actions: { type: "answerLeave", params: "ok" },
-                },
+                LEAVE_REPLY: { guard: "answersLeave", target: "#channel.closed" },
                 SOCKET_CLOSED: {
                   guard: "closesSocket",
                   target: "#channel.closed",
-                  actions: ["socketClosed", { type: "answerLeave", params: "ok" }],
+                  actions: "socketClosed",
                 },
               },
             },
@@ -291,15 +281,18 @@ export const channelMachine = setup({
     closed: {
       tags: "closed",
       type: "final",
-      entry: emit(({ event }) => ({
-        type: "closed" as const,
-        reason:
-          event.type === "LEAVE" || event.type === "LEAVE_REPLY"
-            ? "leave"
-            : "reason" in event
-              ? event.reason
-              : undefined,
-      })),
+      entry: [
+        emit(({ context }) => ({ type: "answerLeave" as const, status: context.leaveAnswer })),
+        emit(({ event }) => ({
+          type: "closed" as const,
+          reason:
+            event.type === "LEAVE" || event.type === "LEAVE_REPLY"
+              ? "leave"
+              : "reason" in event
+                ? event.reason
+                : undefined,
+        })),
+      ],
     },
   },
 })

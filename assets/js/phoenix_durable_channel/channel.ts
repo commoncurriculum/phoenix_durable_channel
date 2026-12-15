@@ -57,11 +57,7 @@ export type JoinArgs<S extends ChannelSchema> = Optional<
   S["join"]["params"] | (() => S["join"]["params"]),
   [options: ChannelOptions]
 >
-export type Handler<Payload> = (
-  payload: Payload,
-  ref?: string | null,
-  joinRef?: string | null,
-) => void
+type Handler<Payload> = (payload: Payload, ref?: string | null, joinRef?: string | null) => void
 type Pushes<S extends ChannelSchema> = {
   [K in NonNeverKey<S["pushes"]>]: S["pushes"][K]
 }
@@ -69,7 +65,7 @@ type Lifecycle = {
   [CHANNEL_EVENTS.close]: unknown
   [CHANNEL_EVENTS.error]: unknown
 }
-export type Received<S extends ChannelSchema> = Pushes<S> &
+type Received<S extends ChannelSchema> = Pushes<S> &
   Lifecycle & {
     [CHANNEL_EVENTS.skipped]: { after: number; next: number }
   }
@@ -334,17 +330,9 @@ export class Channel<S extends ChannelSchema = ChannelSchema> {
   private enqueue(event: string, payload: unknown, timeout: number): Push {
     const outbox =
       this.durable !== null && isDurablePush(event, payload) ? this.durable.outbox : null
-    const push = new Push(
-      event,
-      payload,
-      timeout,
-      outbox !== null,
-      () => this.pushes.delete(push),
-      () => {
-        this.pushes.delete(push)
-        this.durable?.outbox.cancel(push)
-      },
-    )
+    const push = new Push(event, payload, timeout, outbox !== null)
+    push.actor.on("finished", () => this.pushes.delete(push))
+    push.actor.on("cancelled", () => this.pushes.delete(push))
     if (outbox !== null) {
       outbox.add(push)
       return push
@@ -438,6 +426,11 @@ export class Channel<S extends ChannelSchema = ChannelSchema> {
         this.durable?.reader.lost()
         this.durable?.outbox.lost()
         for (const push of this.pushes) push.actor.send({ type: "CONNECTION_LOST" })
+        return
+      case "leaving":
+        this.durable?.reader.lost()
+        this.durable?.outbox.lost()
+        for (const push of this.pushes) push.actor.send({ type: "CHANNEL_CLOSED" })
         return
       case "errored":
         return this.emit(CHANNEL_EVENTS.error, event.reason)
