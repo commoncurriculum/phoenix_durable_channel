@@ -17,6 +17,7 @@ type Room = {
     echo: { params: { word: string }; result: { word: string } }
     error: { params: { reason: string }; result: never; error: { reason: string } }
     noreply: { params: Record<string, never>; result: never }
+    slow: { params: { sleep: number }; result: { sleep: number } }
     push_to_self: { params: { word: string }; result: Record<string, never> }
     kill_transport: { params: Record<string, never>; result: never }
   }
@@ -66,6 +67,21 @@ test("connect and join are scoped: closing the scope leaves the channel and disc
   expect(echoed).toEqual({ word: "tide" })
   expect(channel.status.state).toBe("closed")
   await waitFor(() => socket.status.connectionState === "closed")
+})
+
+test("a scope closes when the server does not answer the leave in time", async () => {
+  const channel = await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const socket = yield* Socket.connect<Routes>(url, { ...fast, timeout: 100 })
+        const channel = yield* socket.join(room("effect-busy"), {})
+        yield* Effect.forkDaemon(Effect.ignore(channel.push("slow", { sleep: 500 })))
+        yield* Effect.sleep(20)
+        return channel
+      }),
+    ),
+  )
+  expect(channel.status.state).toBe("closed")
 })
 
 test("a push is sent each time its Effect runs, and not before", async () => {

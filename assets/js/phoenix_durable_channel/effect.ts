@@ -82,20 +82,23 @@ export class Socket<R extends SocketSchema = SocketSchema> {
       Effect.sync(() => this.socket.channel(topic, ...args)),
       (channel) => leave(channel),
     ).pipe(
-      Effect.flatMap((channel) =>
-        Effect.async<
+      Effect.flatMap((channel) => {
+        const answered = Effect.async<
           Channel<ChannelFor<R, T>>,
-          JoinError<Failure<ChannelFor<R, T>["join"]>> | JoinTimeout | ChannelClosed
+          JoinError<Failure<ChannelFor<R, T>["join"]>> | JoinTimeout
         >((resume) => {
-          const closing = channel.onClose(() => resume(Effect.fail(new ChannelClosed({ topic }))))
           channel
             .join()
             .receive("ok", () => resume(Effect.succeed(new Channel(channel))))
             .receive("error", (error) => resume(Effect.fail(new JoinError({ topic, error }))))
             .receive("timeout", () => resume(Effect.fail(new JoinTimeout({ topic }))))
-          return Effect.sync(() => channel.off("phx_close", closing))
-        }).pipe(Effect.tapErrorCause(() => leave(channel))),
-      ),
+        })
+        const closed = Effect.async<never, ChannelClosed>((resume) => {
+          const ref = channel.onClose(() => resume(Effect.fail(new ChannelClosed({ topic }))))
+          return Effect.sync(() => channel.off("phx_close", ref))
+        })
+        return Effect.raceFirst(answered, closed).pipe(Effect.tapErrorCause(() => leave(channel)))
+      }),
     )
   }
 }
