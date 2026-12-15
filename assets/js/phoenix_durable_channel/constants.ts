@@ -43,7 +43,6 @@ export const CHANNEL_EVENTS = {
   leave: "phx_leave",
   read: "phx_read",
   reader: "phx_reader",
-  skipped: "phx_skipped",
 } as const
 
 export const TRANSPORTS = {

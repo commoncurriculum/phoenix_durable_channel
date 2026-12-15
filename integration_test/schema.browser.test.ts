@@ -94,10 +94,10 @@ test("a socket's routes type each topic's channel: its join, its events, their a
 
   expectTypeOf(channel.on)
     .parameter(0)
-    .toEqualTypeOf<"pushed" | "phx_close" | "phx_error" | "phx_skipped">()
+    .toEqualTypeOf<"pushed" | "phx_close" | "phx_error">()
   expectTypeOf(channel.off)
     .parameter(0)
-    .toEqualTypeOf<"pushed" | "phx_close" | "phx_error" | "phx_skipped">()
+    .toEqualTypeOf<"pushed" | "phx_close" | "phx_error">()
   const pushed = new Promise<{ word: string }>((resolve) => channel.on("pushed", resolve))
   channel.push("push_to_self", { word: "reef" })
   expect(await pushed).toEqual({ word: "reef" })
@@ -179,7 +179,7 @@ test("only routed topics open, overlapping routes pick the most specific, and un
   expectTypeOf<ChannelFor<Routes, "durable:x">>().toEqualTypeOf<Durable>()
   expectTypeOf<Channel<Admin>["on"]>()
     .parameter(0)
-    .toEqualTypeOf<"phx_close" | "phx_error" | "phx_skipped">()
+    .toEqualTypeOf<"phx_close" | "phx_error">()
   expectTypeOf<ConstructorParameters<typeof Socket<RequiredParamRoutes>>>().toEqualTypeOf<
     [endPoint: string, options: SocketOptions<{ id: string }>]
   >()

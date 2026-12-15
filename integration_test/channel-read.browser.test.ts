@@ -38,7 +38,7 @@ async function ledger(channel: Channel): Promise<unknown> {
 }
 
 describe("with the memory store, whose kept messages and replies the test app can drop", () => {
-  test("a gap is fetched, and what the server no longer has is skipped, logged and told to the channel's phx_skipped", async () => {
+  test("a gap is fetched, and what the server no longer has is skipped and logged", async () => {
     const logs: Array<string> = []
     const socket = openSocket("/socket", {
       ...fast,
@@ -48,8 +48,7 @@ describe("with the memory store, whose kept messages and replies the test app ca
     const name = durableTopic("gap")
     const channel = socket.channel(name, {})
     const seen = updates(channel)
-    const skipped: Array<unknown> = []
-    channel.on("phx_skipped", (payload) => skipped.push(payload))
+    const skipped = () => logs.filter((line) => line.includes("which the store no longer has"))
     await join(channel)
 
     await answer(channel.push("publish", { body: "1" }))
@@ -63,8 +62,9 @@ describe("with the memory store, whose kept messages and replies the test app ca
     channel.push("publish", { body: "6" })
     await waitFor(() => seen.length === 5)
     expect(seen).toEqual(["1", "2", "3", "5", "6"])
-    expect(logs).toContain(`${name} skipped durable messages 4 to 4, which the store no longer has`)
-    expect(skipped).toEqual([{ after: 3, next: 5 }])
+    expect(skipped()).toEqual([
+      `${name} skipped durable messages 4 to 4, which the store no longer has`,
+    ])
     await answer(channel.push("publish", { body: "7" }))
     await waitFor(() => seen.length === 6)
     expect(seen).toEqual(["1", "2", "3", "5", "6", "7"])
@@ -73,10 +73,10 @@ describe("with the memory store, whose kept messages and replies the test app ca
     await join(room)
     await answer(channel.push("publish_silently", { body: "8", forget: true }))
     room.push("kill_transport")
-    await waitFor(() => skipped.length === 2)
-    expect(skipped).toEqual([
-      { after: 3, next: 5 },
-      { after: 7, next: 9 },
+    await waitFor(() => skipped().length === 2)
+    expect(skipped()).toEqual([
+      `${name} skipped durable messages 4 to 4, which the store no longer has`,
+      `${name} skipped durable messages 8 to 8, which the store no longer has`,
     ])
     await answer(channel.push("publish", { body: "9" }))
     await waitFor(() => seen.length === 7)
@@ -235,12 +235,11 @@ test("a Memory stream that lost a topic's row gives every read of it one epoch",
 })
 
 test("a store that numbers afresh while the channel stays joined is read again from its start", async () => {
-  const socket = openSocket("/socket", fast)
+  const logs: Array<string> = []
+  const socket = openSocket("/socket", { ...fast, logger: (_kind, message) => logs.push(message) })
   socket.connect()
   const channel = socket.channel(durableTopic("afresh"), {})
   const seen = updates(channel)
-  const skipped: Array<unknown> = []
-  channel.on("phx_skipped", (payload) => skipped.push(payload))
   await join(channel)
   for (const body of ["1", "2"]) await answer(channel.push("publish", { body }))
   await waitFor(() => seen.length === 2)
@@ -250,7 +249,7 @@ test("a store that numbers afresh while the channel stays joined is read again f
     await answer(channel.push("publish", { body }))
   await waitFor(() => seen.length === 5)
   expect(seen).toEqual(["1", "2", "other 1", "other 2", "other 3"])
-  expect(skipped).toEqual([])
+  expect(logs.filter((line) => line.includes("skipped"))).toEqual([])
 })
 
 test("a store that numbers afresh before a topic's first message is read once, and again only from where the client got to", async () => {

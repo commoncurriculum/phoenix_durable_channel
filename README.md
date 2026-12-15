@@ -340,7 +340,7 @@ const socket = new Socket("/socket", {
 - `shouldTraceMessage({ topic, event, payload, parent })` decides whether an incoming message gets that span; `parent` is the span context in its `meta`, if any. Without it, every message does. The one above traces only messages the server sent as part of a trace; `({ event }) => !event.startsWith("presence_")` would leave out presence.
 - `context({ topic, pattern, event, payload })` returns the context the handlers of a message `shouldTraceMessage` leaves out run in, such as one holding a span the app starts for the work the message causes. Without it, they run in the active context.
 - `topicPattern(topic)` gives the span's name and `messaging.destination.template`, the general form of the topic that many topics share, like the topic pattern a Phoenix socket routes with `channel "room:*", RoomChannel`. Without it, everything after the first `:` becomes `*`, so `room:lobby` gives `process room:*`.
-- The library's own pushes (`phx_join`, `phx_read`, `phx_reader`, …) carry no context, and the events the client raises itself (`phx_error`, `phx_close`, `phx_skipped`) run outside any span and never reach `shouldTraceMessage`.
+- The library's own pushes (`phx_join`, `phx_read`, `phx_reader`, …) carry no context, and the events the client raises itself (`phx_error`, `phx_close`) run outside any span and never reach `shouldTraceMessage`.
 
 On the server, a wrapper that reads the context from `handle_in/3`'s payload, such as a channel instrumentation, goes before `use PhoenixDurableChannel.Channel`. The `use` that comes last wraps the others, so the durable channel then hands the wrapper a durable message's plain payload.
 
@@ -362,7 +362,7 @@ On the wire, a durable message's number is a sixth element of the V2 frame, `[jo
 
 - They go to the stream. Right after a durable join, once the topic's earlier process is gone, the server pushes `phx_reader`: where to read them, and `last`, the stream's last number then. The client starts after `last`, so nothing durable after its join is missed however late its read opens.
 - A read through the channel pauses while the channel is not joined and starts again after the rejoin, so a read never waits in the socket's buffer. A read from the store's own protocol goes on regardless.
-- A message the store no longer has is skipped: the client delivers the next one it has, logs `<topic> skipped durable messages <from> to <to>, which the store no longer has` through the socket's `logger`, and triggers `phx_skipped` on the channel with `{after, next}`: the numbers after `after` and before `next` are gone, and `next` may not exist yet, so `channel.on("phx_skipped", ...)` can reload what the app shows.
+- A message the store no longer has is skipped: the client delivers the next one it has, logs `<topic> skipped durable messages <from> to <to>, which the store no longer has` through the socket's `logger`, and goes on. A client gone longer than the store keeps messages reloads on rejoin, as any Phoenix client does.
 - A join answered `ok` without `phx_durable: true`, as a server without this library answers, makes the channel a plain Phoenix channel until its next join.
 
 ## Stores

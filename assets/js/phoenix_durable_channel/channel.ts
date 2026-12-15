@@ -64,10 +64,7 @@ type Lifecycle = {
   [CHANNEL_EVENTS.close]: unknown
   [CHANNEL_EVENTS.error]: unknown
 }
-type Received<S extends ChannelSchema> = Pushes<S> &
-  Lifecycle & {
-    [CHANNEL_EVENTS.skipped]: { after: number; next: number }
-  }
+type Received<S extends ChannelSchema> = Pushes<S> & Lifecycle
 
 export type Trigger = (
   event: string,
@@ -309,7 +306,6 @@ export class Channel<S extends ChannelSchema = ChannelSchema> {
         push: (event, payload = {}, timeout = this.timeout) =>
           this.enqueue(event, payload, timeout),
         trigger: (event, payload, ref, joinRef) => this.trigger(event, payload, ref, joinRef),
-        emit: (event, payload) => this.emit(event, payload),
       },
       this.options.readers,
     )

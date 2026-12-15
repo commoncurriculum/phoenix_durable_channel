@@ -103,8 +103,6 @@ test("a read that ends is read again, after a backoff, from the last message del
   socket.connect()
   const channel = socket.channel(topic, { stream: "s2" })
   const seen = updates(channel)
-  const skipped: Array<unknown> = []
-  channel.on("phx_skipped", (payload) => skipped.push(payload))
   await join(channel)
   await publish(channel, "one")
   await waitFor(() => seen.length === 1)
@@ -120,7 +118,6 @@ test("a read that ends is read again, after a backoff, from the last message del
   await waitFor(() => seen.length === 2)
   expect(seen).toEqual(["one", "two"])
   expect(channel.state).toBe("joined")
-  expect(skipped).toEqual([])
   expect(logs.filter((line) => line.includes("skipped"))).toEqual([])
 })
 
@@ -160,7 +157,8 @@ test("an app reads a store the client has no reader for with its own, and withou
 
 test("a number a reader passes is no message, and the numbers it jumps over are skipped", async () => {
   const topic = durableTopic("passed")
-  const socket = openSocket("/socket", fast)
+  const logs: Array<string> = []
+  const socket = openSocket("/socket", { ...fast, logger: (_kind, message) => logs.push(message) })
   socket.connect()
   const channel = socket.channel(
     topic,
@@ -182,13 +180,11 @@ test("a number a reader passes is no message, and the numbers it jumps over are 
     },
   )
   const seen = updates(channel)
-  const skipped: Array<unknown> = []
-  channel.on("phx_skipped", (payload) => skipped.push(payload))
   await join(channel)
   await appendToS2(topic, ["one", "two", "three", "four"])
   await waitFor(() => seen.length === 2)
   expect(seen).toEqual(["three", "four"])
-  expect(skipped).toEqual([{ after: 1, next: 3 }])
+  expect(logs).toContain(`${topic} skipped durable messages 2 to 2, which the store no longer has`)
 })
 
 test("while the store cannot be reached, the channel keeps trying and stays joined", async () => {
