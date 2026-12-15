@@ -31,7 +31,14 @@ if Code.ensure_loaded?(Mongo) do
 
     @doc false
     def create_indexes do
-      indexes = [[key: [topic: 1, number: 1], name: "topic_number", unique: true]]
+      indexes = [
+        [key: [topic: 1, number: 1], name: "topic_number", unique: true],
+        [
+          key: [topic: 1, number: -1],
+          name: "topic_fences",
+          partialFilterExpression: %{fence: %{"$exists" => true}}
+        ]
+      ]
 
       case Mongo.create_indexes(topology(), collection(), indexes) do
         :ok -> :ignore
@@ -43,35 +50,101 @@ if Code.ensure_loaded?(Mongo) do
     def max_payload_bytes, do: @largest_document - @envelope
 
     @impl PhoenixDurableChannel.Stream
+    def fence(socket) do
+      fence = %{fence: socket.assigns.phx_fence}
+
+      case tail(socket.topic) do
+        {number, :fence} ->
+          unless fill(socket.topic, number, %{}, fence), do: fence(socket)
+
+        {number, :message} ->
+          insert(socket.topic, number + 1, fence, fn -> fence(socket) end)
+      end
+
+      :ok
+    end
+
+    @impl PhoenixDurableChannel.Stream
     def append(socket, event, payload) do
-      number = last(socket.topic) + 1
+      {number, kind} = tail(socket.topic)
+      fence = socket.assigns.phx_fence
 
-      document = %{
-        topic: socket.topic,
-        number: number,
-        event: event,
-        payload: Jason.encode!(payload)
-      }
+      if latest_fence(socket.topic) != fence,
+        do:
+          raise("Mongo refused an append to #{socket.topic}: a later join replaced this channel")
 
-      case Mongo.insert_one(topology(), collection(), document) do
+      message = %{event: event, payload: Jason.encode!(payload)}
+
+      case kind do
+        :fence ->
+          if fill(socket.topic, number, %{fence: fence}, message),
+            do: number,
+            else: append(socket, event, payload)
+
+        :message ->
+          insert(socket.topic, number + 1, message, fn -> append(socket, event, payload) end)
+      end
+    end
+
+    defp fill(topic, number, match, fields) do
+      filter = Map.merge(match, %{topic: topic, number: number, event: %{"$exists" => false}})
+
+      case Mongo.update_one(topology(), collection(), filter, %{"$set" => fields}) do
+        {:ok, %Mongo.UpdateResult{matched_count: matched}} ->
+          matched == 1
+
+        {:error, error} ->
+          raise "Mongo refused an append to #{topic}: #{Exception.message(error)}"
+      end
+    end
+
+    defp tail(topic) do
+      case Mongo.find_one(topology(), collection(), %{topic: topic},
+             sort: [number: -1],
+             projection: %{number: 1, event: 1}
+           ) do
+        %{"number" => number, "event" => _event} -> {number, :message}
+        %{"number" => number} -> {number, :fence}
+        nil -> {0, :message}
+      end
+    end
+
+    defp insert(topic, number, fields, retry) do
+      case Mongo.insert_one(
+             topology(),
+             collection(),
+             Map.merge(fields, %{topic: topic, number: number})
+           ) do
         {:ok, _result} ->
           number
 
         {:error, %Mongo.WriteError{write_errors: [%{"code" => 11_000}]}} ->
-          append(socket, event, payload)
+          retry.()
 
         {:error, %Mongo.Error{code: 11_000}} ->
-          append(socket, event, payload)
+          retry.()
 
         {:error, error} ->
-          raise "Mongo refused an append to #{socket.topic}: #{Exception.message(error)}"
+          raise "Mongo refused an append to #{topic}: #{Exception.message(error)}"
+      end
+    end
+
+    defp latest_fence(topic) do
+      case Mongo.find_one(topology(), collection(), %{topic: topic, fence: %{"$exists" => true}},
+             sort: [number: -1],
+             projection: %{fence: 1}
+           ) do
+        %{"fence" => fence} -> fence
+        nil -> nil
       end
     end
 
     @impl PhoenixDurableChannel.Stream
     def read(topic, number, limit) do
       topology()
-      |> Mongo.find(collection(), %{topic: topic, number: %{"$gt" => number}},
+      |> Mongo.find(
+        collection(),
+        %{topic: topic, number: %{"$gt" => number}, event: %{"$exists" => true}},
         sort: [number: 1],
         limit: limit
       )
@@ -90,7 +163,7 @@ if Code.ensure_loaded?(Mongo) do
     def reader(socket), do: %{type: "phoenix", last: last(socket.topic), epoch: @epoch}
 
     defp last(topic) do
-      case Mongo.find_one(topology(), collection(), %{topic: topic},
+      case Mongo.find_one(topology(), collection(), %{topic: topic, event: %{"$exists" => true}},
              sort: [number: -1],
              projection: %{number: 1}
            ) do
