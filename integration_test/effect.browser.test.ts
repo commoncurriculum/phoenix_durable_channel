@@ -151,10 +151,11 @@ test("a join fails with the server's error, a timeout, or the channel's close", 
           new JoinTimeout({ topic: slow }),
         )
 
+        const other = yield* Socket.connect<Routes>(url, fast)
         const replaced = room("slow")
-        const first = yield* Effect.fork(socket.join(replaced, { sleep: 50 }))
+        const first = yield* Effect.fork(other.join(replaced, { sleep: 50 }))
         yield* Effect.sleep(10)
-        const second = yield* Effect.fork(socket.join(replaced, {}))
+        const second = yield* Effect.fork(other.join(replaced, {}))
         expect(yield* Effect.flip(Fiber.join(first))).toEqual(
           new ChannelClosed({ topic: replaced }),
         )

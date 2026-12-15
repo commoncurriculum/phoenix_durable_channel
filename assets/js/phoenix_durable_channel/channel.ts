@@ -57,7 +57,11 @@ export type JoinArgs<S extends ChannelSchema> = Optional<
   S["join"]["params"] | (() => S["join"]["params"]),
   [options: ChannelOptions]
 >
-export type Handler<Payload> =(payload: Payload, ref?: string | null, joinRef?: string | null) => void
+export type Handler<Payload> = (
+  payload: Payload,
+  ref?: string | null,
+  joinRef?: string | null,
+) => void
 type Pushes<S extends ChannelSchema> = {
   [K in NonNeverKey<S["pushes"]>]: S["pushes"][K]
 }
@@ -65,7 +69,7 @@ type Lifecycle = {
   [CHANNEL_EVENTS.close]: unknown
   [CHANNEL_EVENTS.error]: unknown
 }
-export type Received<S extends ChannelSchema> =Pushes<S> &
+export type Received<S extends ChannelSchema> = Pushes<S> &
   Lifecycle & {
     [CHANNEL_EVENTS.skipped]: { after: number; next: number }
   }
