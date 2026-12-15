@@ -2,7 +2,7 @@ import { assign, emit, setup } from "xstate"
 import { sleep, type Data } from "../actors"
 
 export type ReplyStatus = "ok" | "error" | "timeout"
-export type PushState = "buffered" | "sent" | ReplyStatus | "closed" | "cancelled"
+export type PushState = "buffered" | "sent" | ReplyStatus | "cancelled"
 
 type PushEvent =
   | { type: "SEND"; ref: string; durable: boolean }
@@ -62,7 +62,7 @@ export const pushMachine = setup({
     response: undefined,
   }),
   initial: "buffered",
-  on: { CHANNEL_CLOSED: ".closed" },
+  on: { CHANNEL_CLOSED: ".timeout" },
   states: {
     buffered: {
       tags: "buffered",
@@ -102,7 +102,6 @@ export const pushMachine = setup({
     ok: { type: "final", tags: "ok", entry: { type: "finish", params: "ok" } },
     error: { type: "final", tags: "error", entry: { type: "finish", params: "error" } },
     timeout: { type: "final", tags: "timeout", entry: { type: "finish", params: "timeout" } },
-    closed: { type: "final", tags: "closed", entry: { type: "finish", params: "timeout" } },
     cancelled: { type: "final", tags: "cancelled" },
   },
 })

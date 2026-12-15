@@ -290,7 +290,7 @@ channel
 channel.on("new_msg", ({ body }) => {})
 ```
 
-`push.cancel()` drops a push that was never sent: it never goes, is never answered, and its `status.state` is `"cancelled"`. A push already sent stays as it is, since the server may have run it. A push its channel's leave or close ends is answered `"timeout"`, as in Phoenix, and its `status.state` is `"closed"`.
+`push.cancel()` drops a push that was never sent: it never goes, is never answered, and its `status.state` is `"cancelled"`. A push already sent stays as it is, since the server may have run it. A push its channel's leave or close ends is answered `"timeout"`, as in Phoenix.
 
 A channel receives what is appended after its first join. A new channel option, the third argument of `socket.channel`, is `readers` (below).
 
@@ -309,17 +309,16 @@ const program = Effect.scoped(
     const room = yield* Channel.open(socket, "room:lobby", { token })
     room.on("new_msg", ({ body }) => {})
     const presence = new Presence(room)
-    const joined = yield* Channel.join(room)
-    const { id: messageId } = yield* Channel.push(joined, "new_msg", { body })
+    yield* Channel.join(room)
+    const { id: messageId } = yield* Channel.push(room, "new_msg", { body })
   }),
 )
 ```
 
 - `Socket.connect` and `Channel.open` are scoped: the channel leaves and the socket disconnects when the scope closes. Bind handlers and `Presence` between `Channel.open` and `Channel.join`, as with `socket.channel` and `channel.join`, so nothing the server sends on join is missed.
-- `Channel.join` succeeds with the channel, typed `Joined`, once the server accepts the join. It fails with the join's first answer: `JoinError` (the server's `{:error, reply}`, typed by the route's join `error`), `JoinTimeout`, or `ChannelClosed` when the channel closes first, such as when another `socket.channel` of the same topic replaces it. As in Phoenix, a channel whose join failed keeps rejoining until it leaves, and interrupting a join only stops the wait. `Channel.join` sends the join only the first time it runs; a later run succeeds at once on a joined channel and otherwise answers with the channel's next rejoin, so `Effect.retry` retries on Phoenix's rejoins.
-- `Channel.push` takes only a `Joined` channel, so a push before a join does not type check. It sends the push each time it runs, so `Effect.retry` and `Effect.repeat` send it again. It succeeds with the event's result and fails with `PushError` (the server's `{:error, reply}`, typed by the event's `error`), `PushTimeout`, or `ChannelClosed` when the channel leaves or closes first.
+- `Channel.join` sends the join the first time it runs and succeeds with the channel once the server accepts it. A refused or timed-out join does not fail it: as in Phoenix, the channel rejoins, and `Channel.join` waits for the join that succeeds. It fails only with `ChannelClosed`, when the channel leaves or closes first, such as when another `socket.channel` of the same topic replaces it. Interrupting it only stops the wait; `Effect.timeout` gives it a deadline. Its optional `timeout` is `channel.join(timeout)`'s, how long each join attempt waits for an answer, and counts only on the run that sends the join.
+- `Channel.push` takes a channel `Channel.join` has run on, and, as in Phoenix, a push made before the join succeeds waits for it. It sends the push each time it runs, so `Effect.retry` and `Effect.repeat` send it again. It succeeds with the event's result and fails with the server's `{:error, reply}` as it is, typed by the event's `error`, or with Effect's `TimeoutException` when Phoenix answers `"timeout"`, which it also does when the channel leaves or closes first.
 - Interrupting a push that was never sent drops it, as `push.cancel()` does. Interrupting one already sent only stops the wait: the server may have run it.
-- Every failure is a tagged error with the `topic`, and the `event` for a push, so `Effect.catchTag("PushError", ...)` picks one out.
 
 ## Tracing
 
