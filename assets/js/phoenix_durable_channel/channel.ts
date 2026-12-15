@@ -331,8 +331,7 @@ export class Channel<S extends ChannelSchema = ChannelSchema> {
     const outbox =
       this.durable !== null && isDurablePush(event, payload) ? this.durable.outbox : null
     const push = new Push(event, payload, timeout, outbox !== null)
-    push.actor.on("finished", () => this.pushes.delete(push))
-    push.actor.on("cancelled", () => this.pushes.delete(push))
+    push.actor.subscribe({ complete: () => this.pushes.delete(push) })
     if (outbox !== null) {
       outbox.add(push)
       return push
