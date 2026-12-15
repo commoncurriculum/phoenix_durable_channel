@@ -612,6 +612,47 @@ test("a held push cancelled by a callback while the rejoin sends an earlier one 
   ])
 })
 
+test("a callback that pushes a replacement and then cancels a held push during the rejoin sends the replacement in its place", async () => {
+  const sent: Array<{ body: string; number: number | undefined }> = []
+  const socket = openSocket("/socket", {
+    reconnectAfterMs: () => 300,
+    rejoinAfterMs: () => 10,
+    encode: (message, callback) => {
+      if (message.event === "action")
+        sent.push({ body: (message.payload as { body: string }).body, number: message.number })
+      Serializer.encode(message, callback)
+    },
+  })
+  socket.connect()
+  const channel = socket.channel(durableTopic("replace_in_flush"), {})
+  await join(channel)
+  channel.push("kill_transport", {})
+  await waitFor(() => channel.state !== "joined")
+
+  const first = channel.push("action", { body: "first" })
+  const dropped = channel.push("action", { body: "dropped" })
+  const last = channel.push("action", { body: "last" })
+  let replacement: ReturnType<typeof channel.push> | null = null
+  const stop = effect(() => {
+    if (first.status.state !== "sent" || replacement !== null) return
+    replacement = channel.push("action", { body: "replacement" })
+    dropped.cancel()
+  })
+  await waitFor(() => replacement !== null)
+  expect(await Promise.all([answer(first), answer(last), answer(replacement!)])).toEqual([
+    { status: "ok", response: { body: "first" } },
+    { status: "ok", response: { body: "last" } },
+    { status: "ok", response: { body: "replacement" } },
+  ])
+  stop()
+  expect(dropped.status.state).toBe("cancelled")
+  expect(sent).toEqual([
+    { body: "first", number: 1 },
+    { body: "last", number: 2 },
+    { body: "replacement", number: 3 },
+  ])
+})
+
 test("a ref-less phx_reply frame from the server is ignored without answering or dropping durable pushes", async () => {
   const socket = openSocket("/socket", fast)
   socket.connect()
