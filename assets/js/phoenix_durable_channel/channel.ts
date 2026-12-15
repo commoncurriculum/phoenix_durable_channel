@@ -331,6 +331,10 @@ export class Channel<S extends ChannelSchema = ChannelSchema> {
         if (push.actor.getSnapshot().hasTag("cancelled")) this.durable?.outbox.cancelled(push)
       },
     })
+    if (this.actor.getSnapshot().status === "done") {
+      push.actor.send({ type: "CHANNEL_CLOSED" })
+      return push
+    }
     if (outbox !== null) {
       outbox.add(push)
       return push
@@ -424,11 +428,6 @@ export class Channel<S extends ChannelSchema = ChannelSchema> {
         this.durable?.reader.lost()
         this.durable?.outbox.lost()
         for (const push of this.pushes) push.actor.send({ type: "CONNECTION_LOST" })
-        return
-      case "leaving":
-        this.durable?.reader.lost()
-        this.durable?.outbox.lost()
-        for (const push of this.pushes) push.actor.send({ type: "CHANNEL_CLOSED" })
         return
       case "errored":
         return this.emit(CHANNEL_EVENTS.error, event.reason)

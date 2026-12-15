@@ -173,6 +173,28 @@ test("a push fails with the server's error, a timeout, or the channel's close, e
   ).toEqual(new ChannelClosed({ topic: left.topic }))
 })
 
+test("a push the server answers while its channel leaves gets that answer, plain or durable", async () => {
+  const { plain, kept } = await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const socket = yield* Socket.connect<Routes>(url, fast)
+        const channel = yield* Channel.join(yield* Channel.open(socket, room("leaving"), {}))
+        const durableChannel = yield* Channel.join(
+          yield* Channel.open(socket, durable("leaving"), {}),
+        )
+        const plain = yield* Effect.forkDaemon(Channel.push(channel, "slow", { sleep: 100 }))
+        const kept = yield* Effect.forkDaemon(
+          Channel.push(durableChannel, "action", { body: "slow" }),
+        )
+        yield* Effect.sleep(20)
+        return { plain, kept }
+      }),
+    ),
+  )
+  expect(await Effect.runPromise(Fiber.join(plain))).toEqual({ sleep: 100 })
+  expect(await Effect.runPromise(Fiber.join(kept))).toEqual({ body: "slow" })
+})
+
 test("a durable push still waiting when its channel closes fails with ChannelClosed", async () => {
   await Effect.runPromise(
     Effect.scoped(

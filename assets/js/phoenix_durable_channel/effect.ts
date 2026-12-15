@@ -124,7 +124,6 @@ export const Channel = {
   > =>
     Effect.async((resume) => {
       const { topic } = channel
-      if (ended(channel)) return resume(Effect.fail(new ChannelClosed({ topic })))
       const push = channel.push(event, ...args)
       push
         .receive("ok", (result) => resume(Effect.succeed(result)))

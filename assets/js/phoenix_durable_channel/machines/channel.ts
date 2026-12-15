@@ -23,7 +23,6 @@ export type ChannelEmitted =
   | { type: "answerLeave"; status: "ok" | "timeout" }
   | { type: "joined"; response: unknown }
   | { type: "lost" }
-  | { type: "leaving" }
   | { type: "errored"; reason: unknown }
   | { type: "closed"; reason: unknown }
 
@@ -74,7 +73,6 @@ export const channelMachine = setup({
       type: "answerJoin" as const,
       ...params,
     })),
-    closePushes: emit({ type: "leaving" }),
     leaveJoin: emit(({ context }) => ({ type: "leave" as const, joinRef: context.joinRef })),
   },
 }).createMachine({
@@ -246,7 +244,6 @@ export const channelMachine = setup({
         },
         leaving: {
           tags: "leaving",
-          entry: "closePushes",
           initial: "checkingSocket",
           states: {
             checkingSocket: {
