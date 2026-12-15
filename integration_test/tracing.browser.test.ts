@@ -87,7 +87,9 @@ test("a push carries the trace it was made in, over WebSocket and LongPoll, even
 
 test("a durable push carries the trace it was made in", async () => {
   const channel = await joined(traced(), durableTopic())
-  const { traceId, result: reply } = inSpan(() => channel.push("action", { body: "traced" }))
+  const { traceId, result: reply } = inSpan(() =>
+    channel.push("action", { body: "traced" }),
+  )
 
   const { response } = await answer(reply)
   expect(response).toMatchObject({ body: "traced" })
