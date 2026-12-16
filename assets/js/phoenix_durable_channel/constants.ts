@@ -1,4 +1,4 @@
-import { Schema } from "effect"
+import { type } from "arktype"
 
 export const DEFAULT_VSN = "2.0.0"
 export const DEFAULT_TIMEOUT = 10_000
@@ -23,17 +23,17 @@ export const CHANNEL_STATES = {
 
 export type ChannelState = (typeof CHANNEL_STATES)[keyof typeof CHANNEL_STATES]
 
-export const decodeConnectionState = Schema.decodeUnknownSync(
-  Schema.Literal("connecting", "open", "closing", "closed"),
-)
+const ConnectionState = type("'connecting' | 'open' | 'closing' | 'closed'")
 
-export const decodeChannelState = Schema.decodeUnknownSync(
-  Schema.Literal("closed", "errored", "joined", "joining", "leaving"),
-)
+export const decodeConnectionState = (tag: unknown) => ConnectionState.assert(tag)
 
-export const decodePushState = Schema.decodeUnknownSync(
-  Schema.Literal("buffered", "sent", "ok", "error", "timeout", "cancelled"),
-)
+const ChannelStateTag = type("'closed' | 'errored' | 'joined' | 'joining' | 'leaving'")
+
+export const decodeChannelState = (tag: unknown) => ChannelStateTag.assert(tag)
+
+const PushState = type("'buffered' | 'sent' | 'ok' | 'error' | 'timeout' | 'cancelled'")
+
+export const decodePushState = (tag: unknown) => PushState.assert(tag)
 
 export const CHANNEL_EVENTS = {
   close: "phx_close",

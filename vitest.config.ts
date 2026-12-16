@@ -1,7 +1,9 @@
+import { precompile } from "@ark/aot/unplugin"
 import { playwright } from "@vitest/browser-playwright"
 import { defineConfig } from "vitest/config"
 
 export default defineConfig({
+  plugins: [precompile.vite()],
   test: {
     globalSetup: ["integration_test/support/phoenix-server.ts"],
     include: ["integration_test/**/*.browser.test.ts"],

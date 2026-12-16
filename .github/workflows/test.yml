@@ -12,7 +12,7 @@ jobs:
     timeout-minutes: 20
     services:
       mongo:
-        image: mongo:7.0
+        image: mirror.gcr.io/library/mongo:8.0
         ports: ["4403:27017"]
     steps:
       - uses: actions/checkout@v4

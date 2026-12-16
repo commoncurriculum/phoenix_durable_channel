@@ -139,7 +139,7 @@ export class S2Stream implements MessageStream {
         EffectStream.runForEach(events, (event) => {
           if (event.event !== "batch") return Effect.void
           return Effect.sync(() => {
-            for (const record of decodeS2Batch(event.data).records) {
+            for (const record of decodeS2Batch(event.data)) {
               if (record.headers[0]?.[0] === "") {
                 callbacks.passed(record.seq_num + 1)
                 continue

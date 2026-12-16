@@ -1,137 +1,123 @@
-import { Schema } from "effect"
+import { type } from "arktype"
 
-const Ref = Schema.NullOr(Schema.String)
+const Frame = type([
+  "string | null",
+  "string | null",
+  "string",
+  "string",
+  "unknown",
+  "number?",
+  "string?",
+])
 
-export const decodeFrame = Schema.decodeUnknownSync(
-  Schema.parseJson(
-    Schema.Tuple(
-      Ref,
-      Ref,
-      Schema.String,
-      Schema.String,
-      Schema.Unknown,
-      Schema.optionalElement(Schema.Number),
-      Schema.optionalElement(Schema.String),
-    ),
-  ),
-)
+export const decodeFrame = (raw: string) => Frame.assert(JSON.parse(raw))
 
-export const decodeReply = Schema.decodeUnknownSync(
-  Schema.Struct({ status: Schema.String, response: Schema.Unknown }),
-)
+const Reply = type({ status: "string", "response?": "unknown" })
 
-export const decodeReadReply = Schema.decodeUnknownSync(
-  Schema.Struct({ sent: Schema.Number, epoch: Schema.String }),
-)
+export const decodeReply = (payload: unknown) => Reply.assert(payload)
 
-export const isNotTaken = Schema.is(
-  Schema.Union(
-    Schema.Struct({ phx_not_taken: Schema.Unknown }),
-    Schema.Struct({ reason: Schema.Literal("unmatched topic") }),
-  ),
-)
+const ReadReply = type({ sent: "number", epoch: "string" })
 
-export const decodePollResponse = Schema.decodeUnknownSync(
-  Schema.Struct({
-    status: Schema.Number,
-    token: Schema.optionalWith(Schema.NullOr(Schema.String), {
-      default: () => null,
-    }),
-    messages: Schema.optionalWith(Schema.mutable(Schema.Array(Schema.String)), {
-      default: () => [],
-    }),
-  }),
-)
+export const decodeReadReply = (response: unknown) => {
+  const { sent, epoch } = ReadReply.assert(response)
+  return { sent, epoch }
+}
 
-const PresenceMeta = Schema.mutable(
-  Schema.Struct(
-    { phx_ref: Schema.String },
-    Schema.Record({ key: Schema.String, value: Schema.Unknown }),
-  ),
-)
-const PresenceState = Schema.mutable(
-  Schema.Record({
-    key: Schema.String,
-    value: Schema.mutable(
-      Schema.Struct(
-        { metas: Schema.mutable(Schema.Array(PresenceMeta)) },
-        Schema.Record({ key: Schema.String, value: Schema.Unknown }),
-      ),
-    ),
-  }),
-)
+const NotTaken = type({ phx_not_taken: "unknown" }).or({ reason: "'unmatched topic'" })
 
-export const decodePresenceState = Schema.decodeUnknownSync(PresenceState)
+export const isNotTaken = (response: unknown) => NotTaken.allows(response)
 
-export const decodePresenceDiff = Schema.decodeUnknownSync(
-  Schema.mutable(Schema.Struct({ joins: PresenceState, leaves: PresenceState })),
-)
+const PollResponse = type({
+  status: "number",
+  "token?": "string | null",
+  "messages?": "string[]",
+})
 
-export const decodeS2Batch = Schema.decodeUnknownSync(
-  Schema.parseJson(
-    Schema.Struct({
-      records: Schema.Array(
-        Schema.Struct({
-          seq_num: Schema.Number,
-          headers: Schema.optionalWith(Schema.Array(Schema.Tuple(Schema.String, Schema.String)), {
-            default: () => [],
-          }),
-          body: Schema.String,
-        }),
-      ),
-    }),
-  ),
-)
+export const decodePollResponse = (body: unknown) => {
+  const { status, token, messages } = PollResponse.assert(body)
+  return { status, token: token ?? null, messages: messages ?? [] }
+}
 
-export const decodeStreamBody = Schema.decodeUnknownSync(
-  Schema.parseJson(Schema.Struct({ event: Schema.String, payload: Schema.Unknown })),
-)
+const PresenceMeta = type({ phx_ref: "string", "[string]": "unknown" })
 
-const PublishedReader = Schema.Struct(
-  {
-    type: Schema.String,
-    last: Schema.Number,
-    epoch: Schema.optionalWith(Schema.String, { exact: true }),
-    token: Schema.optionalWith(Schema.NullOr(Schema.String), { exact: true }),
-  },
-  Schema.Record({ key: Schema.String, value: Schema.Unknown }),
-)
+const PresenceState = type({
+  "[string]": { metas: PresenceMeta.array(), "[string]": "unknown" },
+})
 
-export type PublishedReader = typeof PublishedReader.Type
+export const decodePresenceState = (state: unknown) => PresenceState.assert(state)
 
-export const isDurableJoinReply = Schema.is(Schema.Struct({ phx_durable: Schema.Literal(true) }))
+const PresenceDiff = type({ joins: PresenceState, leaves: PresenceState })
 
-export const decodePublishedReader = Schema.decodeUnknownSync(PublishedReader)
-export const decodeS2Reader = Schema.decodeUnknownSync(
-  Schema.Struct({
-    endpoint: Schema.String,
-    basin: Schema.String,
-    stream: Schema.String,
-    token: Schema.NullOr(Schema.String),
-  }),
-)
+export const decodePresenceDiff = (diff: unknown) => PresenceDiff.assert(diff)
 
-export const decodeDurableStreamsReader = Schema.decodeUnknownSync(
-  Schema.Struct({
-    url: Schema.String,
-    token: Schema.NullOr(Schema.String),
-    last: Schema.Number,
-    offset: Schema.String,
-  }),
-)
+const S2Batch = type({
+  records: type({
+    seq_num: "number",
+    "headers?": type(["string", "string"]).array(),
+    body: "string",
+  }).array(),
+})
 
-export const decodeDurableStreamsData = Schema.decodeUnknownSync(
-  Schema.parseJson(
-    Schema.Array(
-      Schema.Struct({
-        number: Schema.Number,
-        event: Schema.String,
-        payload: Schema.Unknown,
-      }),
-    ),
-  ),
-)
+export const decodeS2Batch = (data: string) =>
+  S2Batch.assert(JSON.parse(data)).records.map(({ seq_num, headers, body }) => ({
+    seq_num,
+    headers: headers ?? [],
+    body,
+  }))
 
-export const decodeDurableStreamsControl = Schema.decodeUnknownSync(
-  Schema.parseJson(Schema.Struct({ streamNextOffset: Schema.String })),
-)
+const StreamBody = type({ event: "string", "payload?": "unknown" })
+
+export const decodeStreamBody = (body: string) => StreamBody.assert(JSON.parse(body))
+
+const PublishedReader = type({
+  type: "string",
+  last: "number",
+  "epoch?": "string",
+  "token?": "string | null",
+  "[string]": "unknown",
+})
+
+export type PublishedReader = typeof PublishedReader.infer
+
+export const decodePublishedReader = (payload: unknown) => PublishedReader.assert(payload)
+
+const DurableJoinReply = type({ phx_durable: "true" })
+
+export const isDurableJoinReply = (response: unknown) => DurableJoinReply.allows(response)
+
+const S2Reader = type({
+  endpoint: "string",
+  basin: "string",
+  stream: "string",
+  token: "string | null",
+})
+
+export const decodeS2Reader = (published: unknown) => S2Reader.assert(published)
+
+const DurableStreamsReader = type({
+  url: "string",
+  token: "string | null",
+  last: "number",
+  offset: "string",
+})
+
+export const decodeDurableStreamsReader = (published: unknown) =>
+  DurableStreamsReader.assert(published)
+
+const DurableStreamsData = type({
+  number: "number",
+  event: "string",
+  "payload?": "unknown",
+}).array()
+
+export const decodeDurableStreamsData = (data: string) =>
+  DurableStreamsData.assert(JSON.parse(data)).map(({ number, event, payload }) => ({
+    number,
+    event,
+    payload,
+  }))
+
+const DurableStreamsControl = type({ streamNextOffset: "string" })
+
+export const decodeDurableStreamsControl = (data: string) =>
+  DurableStreamsControl.assert(JSON.parse(data))
