@@ -75,11 +75,11 @@ const PublishedReader = type({
 
 export type PublishedReader = typeof PublishedReader.infer
 
+export const decodePublishedReader = (payload: unknown) => PublishedReader.assert(payload)
+
 const DurableJoinReply = type({ phx_durable: "true" })
 
 export const isDurableJoinReply = (response: unknown) => DurableJoinReply.allows(response)
-
-export const decodePublishedReader = (payload: unknown) => PublishedReader.assert(payload)
 
 const S2Reader = type({
   "+": "delete",
