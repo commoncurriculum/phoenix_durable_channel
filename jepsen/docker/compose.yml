@@ -17,7 +17,7 @@ services:
   n3: { <<: *node, hostname: n3 }
 
   mongo:
-    image: mirror.gcr.io/library/mongo:7.0
+    image: mirror.gcr.io/library/mongo:8.0
 
   s2:
     image: mirror.gcr.io/library/ubuntu:24.04
