@@ -1,6 +1,6 @@
 import { type } from "arktype"
 
-const Frame = type("string.json.parse").to([
+const Frame = type([
   "string | null",
   "string | null",
   "string",
@@ -10,28 +10,33 @@ const Frame = type("string.json.parse").to([
   "string?",
 ])
 
-export const decodeFrame = (raw: string) => Frame.assert(raw)
+export const decodeFrame = (raw: string) => Frame.assert(JSON.parse(raw))
 
-const Reply = type({ "+": "delete", status: "string", response: ["unknown", "=", undefined] })
+const Reply = type({ status: "string", "response?": "unknown" })
 
 export const decodeReply = (payload: unknown) => Reply.assert(payload)
 
-const ReadReply = type({ "+": "delete", sent: "number", epoch: "string" })
+const ReadReply = type({ sent: "number", epoch: "string" })
 
-export const decodeReadReply = (response: unknown) => ReadReply.assert(response)
+export const decodeReadReply = (response: unknown) => {
+  const { sent, epoch } = ReadReply.assert(response)
+  return { sent, epoch }
+}
 
 const NotTaken = type({ phx_not_taken: "unknown" }).or({ reason: "'unmatched topic'" })
 
 export const isNotTaken = (response: unknown) => NotTaken.allows(response)
 
 const PollResponse = type({
-  "+": "delete",
   status: "number",
-  token: ["string | null", "=", null],
-  messages: ["string[]", "=", () => []],
+  "token?": "string | null",
+  "messages?": "string[]",
 })
 
-export const decodePollResponse = (body: unknown) => PollResponse.assert(body)
+export const decodePollResponse = (body: unknown) => {
+  const { status, token, messages } = PollResponse.assert(body)
+  return { status, token: token ?? null, messages: messages ?? [] }
+}
 
 const PresenceMeta = type({ phx_ref: "string", "[string]": "unknown" })
 
@@ -41,29 +46,28 @@ const PresenceState = type({
 
 export const decodePresenceState = (state: unknown) => PresenceState.assert(state)
 
-const PresenceDiff = type({ "+": "delete", joins: PresenceState, leaves: PresenceState })
+const PresenceDiff = type({ joins: PresenceState, leaves: PresenceState })
 
 export const decodePresenceDiff = (diff: unknown) => PresenceDiff.assert(diff)
 
-const S2Batch = type("string.json.parse").to({
-  "+": "delete",
+const S2Batch = type({
   records: type({
-    "+": "delete",
     seq_num: "number",
-    headers: [type(["string", "string"]).array(), "=", () => []],
+    "headers?": type(["string", "string"]).array(),
     body: "string",
   }).array(),
 })
 
-export const decodeS2Batch = (data: string) => S2Batch.assert(data)
+export const decodeS2Batch = (data: string) =>
+  S2Batch.assert(JSON.parse(data)).records.map(({ seq_num, headers, body }) => ({
+    seq_num,
+    headers: headers ?? [],
+    body,
+  }))
 
-const StreamBody = type("string.json.parse").to({
-  "+": "delete",
-  event: "string",
-  payload: ["unknown", "=", undefined],
-})
+const StreamBody = type({ event: "string", "payload?": "unknown" })
 
-export const decodeStreamBody = (body: string) => StreamBody.assert(body)
+export const decodeStreamBody = (body: string) => StreamBody.assert(JSON.parse(body))
 
 const PublishedReader = type({
   type: "string",
@@ -82,7 +86,6 @@ const DurableJoinReply = type({ phx_durable: "true" })
 export const isDurableJoinReply = (response: unknown) => DurableJoinReply.allows(response)
 
 const S2Reader = type({
-  "+": "delete",
   endpoint: "string",
   basin: "string",
   stream: "string",
@@ -92,7 +95,6 @@ const S2Reader = type({
 export const decodeS2Reader = (published: unknown) => S2Reader.assert(published)
 
 const DurableStreamsReader = type({
-  "+": "delete",
   url: "string",
   token: "string | null",
   last: "number",
@@ -102,20 +104,20 @@ const DurableStreamsReader = type({
 export const decodeDurableStreamsReader = (published: unknown) =>
   DurableStreamsReader.assert(published)
 
-const DurableStreamsData = type("string.json.parse").to(
-  type({
-    "+": "delete",
-    number: "number",
-    event: "string",
-    payload: ["unknown", "=", undefined],
-  }).array(),
-)
+const DurableStreamsData = type({
+  number: "number",
+  event: "string",
+  "payload?": "unknown",
+}).array()
 
-export const decodeDurableStreamsData = (data: string) => DurableStreamsData.assert(data)
+export const decodeDurableStreamsData = (data: string) =>
+  DurableStreamsData.assert(JSON.parse(data)).map(({ number, event, payload }) => ({
+    number,
+    event,
+    payload,
+  }))
 
-const DurableStreamsControl = type("string.json.parse").to({
-  "+": "delete",
-  streamNextOffset: "string",
-})
+const DurableStreamsControl = type({ streamNextOffset: "string" })
 
-export const decodeDurableStreamsControl = (data: string) => DurableStreamsControl.assert(data)
+export const decodeDurableStreamsControl = (data: string) =>
+  DurableStreamsControl.assert(JSON.parse(data))
