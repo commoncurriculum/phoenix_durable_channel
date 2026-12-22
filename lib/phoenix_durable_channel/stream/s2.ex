@@ -110,9 +110,6 @@ if Code.ensure_loaded?(S2) do
             do: messages ++ read(topic, List.last(records).seq_num + 1, missing),
             else: messages
 
-        {:error, %S2.Error{status: 416}} ->
-          []
-
         {:error, error} ->
           raise "S2 refused a read of #{topic}: #{inspect(error)}"
       end

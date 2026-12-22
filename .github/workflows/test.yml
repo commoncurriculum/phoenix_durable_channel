@@ -35,7 +35,7 @@ jobs:
 
       - name: Install the s2 CLI
         run: |
-          curl -fsSL -o /tmp/s2.zip https://github.com/s2-streamstore/s2/releases/download/s2-cli-v0.43.2/s2-x86_64-unknown-linux-gnu.zip
+          curl -fsSL -o /tmp/s2.zip https://github.com/s2-streamstore/s2/releases/download/s2-cli-v0.59.0/s2-x86_64-unknown-linux-gnu.zip
           sudo unzip -o /tmp/s2.zip -d /usr/local/bin
           sudo chmod +x /usr/local/bin/s2
 
