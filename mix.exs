@@ -19,7 +19,7 @@ defmodule PhoenixDurableChannel.MixProject do
       {:ecto, "~> 3.10", optional: true},
       {:s2_client,
        git: "https://github.com/commoncurriculum/s2-elixir-client.git",
-       ref: "c3d82cc75391e10845acae72c0da2842d6e6263e",
+       ref: "4bb78776df63f15fe59367d3c2eb12b62ce4dce1",
        optional: true},
       {:plug_cowboy, "~> 2.7", only: :test},
       {:cowlib, "~> 2.15.0", only: :test},

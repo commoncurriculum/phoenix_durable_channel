@@ -24,7 +24,7 @@ services:
     ports: ["127.0.0.1:4251:4243"]
     volumes:
       - ${MISE_INSTALLS}:${MISE_INSTALLS}:ro
-    command: ["${MISE_INSTALLS}/github-s2-streamstore-s2/0.43.2/s2", "lite", "--port", "4243"]
+    command: ["${MISE_INSTALLS}/github-s2-streamstore-s2/0.59.0/s2", "lite", "--port", "4243"]
 
   durable-streams:
     build: { context: ., dockerfile: node.Dockerfile }

@@ -4,4 +4,4 @@ pnpm = "11.1.1"
 erlang = "27.3.4.9"
 elixir = "1.17.3-otp-27"
 java = "temurin-21"
-"github:s2-streamstore/s2" = { version = "0.43.2", version_prefix = "s2-cli-v" }
+"github:s2-streamstore/s2" = { version = "0.59.0", version_prefix = "s2-cli-v" }
